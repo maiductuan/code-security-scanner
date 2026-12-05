@@ -6,6 +6,7 @@
 *Zero False Positives Architecture • AST-Powered Context • AI Auto-Remediation*
 
 [![npm version](https://img.shields.io/npm/v/deepscan-cli.svg)](https://www.npmjs.com/package/deepscan-cli)
+[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-DeepScan%20Action-blue?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/deepscan-sast-secrets-cve-oom-scanner)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](http://makeapullrequest.com)
@@ -243,7 +244,7 @@ deepscan report convert results.json --to html --output report.html
 
 ## 🤖 GitHub Actions (CI/CD & Code Scanning)
 
-Run DeepScan automatically on every push and pull request, detect security & OOM-kill bugs, and upload SARIF results directly to the **GitHub Security → Code Scanning** tab:
+Available on [GitHub Actions Marketplace](https://github.com/marketplace/actions/deepscan-sast-secrets-cve-oom-scanner). Run DeepScan automatically on every push and pull request, detect security & OOM-kill bugs, and upload SARIF results directly to the **GitHub Security → Code Scanning** tab:
 
 ```yaml
 name: DeepScan Security & Ops Check
@@ -265,7 +266,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run DeepScan (SAST + Ops/OOM-Kill)
-        uses: maiductuan/code-security-scanner@v1.2.0
+        uses: maiductuan/code-security-scanner@v1
         with:
           path: '.'
           scanners: 'security,ops'
