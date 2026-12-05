@@ -103,12 +103,32 @@ interface DuplicatePair {
 }
 
 /**
- * Find duplicate blocks within a file.
- * Tìm các khối mã trùng lặp trong tệp
+ * Return true if the raw block is predominantly declarative parameter signatures or static data objects
+ * rather than duplicated executable logic.
  */
-function findDuplicates(blocks: CodeBlock[], minTokens: number): DuplicatePair[] {
+function isDeclarativeOrParamBlock(rawLines: string[], startLine: number, endLine: number): boolean {
+  const slice = rawLines.slice(Math.max(0, startLine - 1), Math.min(rawLines.length, endLine)).map((l) => l.trim()).filter(Boolean);
+  if (slice.length === 0) return false;
+
+  let declarativeCount = 0;
+  for (const l of slice) {
+    if (
+      /^[a-zA-Z_]\w*\s*:\s*[^=]+(?:=.*)?,\s*$/.test(l) ||
+      /^(?:["']?\w+["']?\s*:\s*(?:["'\[\{]|-?\d+|true|false|null)|\{\s*id\s*:)/.test(l)
+    ) {
+      declarativeCount++;
+    }
+  }
+  return declarativeCount / slice.length >= 0.6;
+}
+
+/**
+ * Find duplicate blocks within a file, coalescing overlapping/adjacent sliding-window matches.
+ * Tìm các khối mã trùng lặp trong tệp và gộp các đoạn trượt liền kề
+ */
+function findDuplicates(blocks: CodeBlock[], minTokens: number, rawLines: string[]): DuplicatePair[] {
   const hashMap = new Map<string, CodeBlock[]>();
-  const duplicates: DuplicatePair[] = [];
+  const rawDuplicates: DuplicatePair[] = [];
 
   for (const block of blocks) {
     if (block.tokenCount < minTokens) continue;
@@ -121,13 +141,9 @@ function findDuplicates(blocks: CodeBlock[], minTokens: number): DuplicatePair[]
     }
   }
 
-  // Track reported line ranges to avoid overlapping reports
-  const reportedRanges = new Set<string>();
-
   for (const [, blockGroup] of hashMap) {
     if (blockGroup.length < 2) continue;
 
-    // Report pairs (only report first duplicate pair per unique block)
     for (let i = 0; i < blockGroup.length - 1; i++) {
       for (let j = i + 1; j < blockGroup.length; j++) {
         const blockA = blockGroup[i];
@@ -141,18 +157,35 @@ function findDuplicates(blocks: CodeBlock[], minTokens: number): DuplicatePair[]
           continue;
         }
 
-        const rangeKey = `${blockA.startLine}-${blockA.endLine}:${blockB.startLine}-${blockB.endLine}`;
-        const reverseKey = `${blockB.startLine}-${blockB.endLine}:${blockA.startLine}-${blockA.endLine}`;
-
-        if (reportedRanges.has(rangeKey) || reportedRanges.has(reverseKey)) continue;
-
-        reportedRanges.add(rangeKey);
-        duplicates.push({ blockA, blockB });
+        rawDuplicates.push({
+          blockA: { ...blockA },
+          blockB: { ...blockB },
+        });
       }
     }
   }
 
-  return duplicates;
+  // Coalesce adjacent/overlapping sliding-window pairs into contiguous clone regions
+  const merged: DuplicatePair[] = [];
+  for (const candidate of rawDuplicates) {
+    const existing = merged.find(
+      (p) =>
+        candidate.blockA.startLine <= p.blockA.endLine + 2 &&
+        candidate.blockA.endLine >= p.blockA.startLine - 2 &&
+        candidate.blockB.startLine <= p.blockB.endLine + 2 &&
+        candidate.blockB.endLine >= p.blockB.startLine - 2,
+    );
+    if (existing) {
+      existing.blockA.startLine = Math.min(existing.blockA.startLine, candidate.blockA.startLine);
+      existing.blockA.endLine = Math.max(existing.blockA.endLine, candidate.blockA.endLine);
+      existing.blockB.startLine = Math.min(existing.blockB.startLine, candidate.blockB.startLine);
+      existing.blockB.endLine = Math.max(existing.blockB.endLine, candidate.blockB.endLine);
+    } else {
+      merged.push(candidate);
+    }
+  }
+
+  return merged.filter((p) => !isDeclarativeOrParamBlock(rawLines, p.blockA.startLine, p.blockA.endLine));
 }
 
 // ─── Main Analyzer Function ────────────────────────────────────────────────
@@ -176,7 +209,7 @@ export function analyzeDuplication(context: ScanFileContext): Finding[] {
   const blocks = generateBlocks(lines, DEFAULT_MIN_LINES);
 
   // Find duplicates
-  const duplicates = findDuplicates(blocks, DEFAULT_MIN_TOKENS);
+  const duplicates = findDuplicates(blocks, DEFAULT_MIN_TOKENS, lines);
 
   // Cap the number of findings per file to avoid noise
   const maxFindings = 10;

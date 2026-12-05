@@ -15,12 +15,19 @@ scanners:
       maxFileLength: 500
       maxFunctionLength: 50
       maxNestingDepth: 4
-      minCommentRatio: 0.1
+      minCommentRatio: 0.02
   cve:
     enabled: false
     sources:
       - osv
     failOnSeverity: critical
+  ops:
+    enabled: true
+    severity:
+      - critical
+      - high
+      - medium
+      - low
 rules:
   include:
     - "*"
@@ -59,8 +66,6 @@ paths:
     - "**/*.bundle.js"
     - "**/*.chunk.js"
     - "**/*.map"
-    - "**/*.lock"
-    - "**/package-lock.json"
 output:
   format: console
   verbose: false

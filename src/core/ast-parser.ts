@@ -3,9 +3,18 @@
 // Uses web-tree-sitter (WASM) for cross-platform compatibility.
 
 import { Parser, Language, Tree, Node } from 'web-tree-sitter';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { consola } from 'consola';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const PACKAGE_ROOT_CANDIDATES = [
+  resolve(__dirname, '..'),       // from dist/
+  resolve(__dirname, '../..'),    // from dist/bin/ or src/core/
+  resolve(__dirname, '../../..'), // from src/core/ -> repo root
+];
 
 /** Supported language grammars and their npm package names */
 const LANGUAGE_GRAMMAR_MAP: Record<string, string> = {
@@ -239,6 +248,11 @@ export class ASTParser {
         resolve('node_modules', grammarName, wasmFileName),
         resolve('node_modules', grammarName, `${language}.wasm`),
         resolve('node_modules', grammarName, 'wasm', wasmFileName),
+        ...PACKAGE_ROOT_CANDIDATES.flatMap(root => [
+          resolve(root, 'node_modules', grammarName, wasmFileName),
+          resolve(root, 'node_modules', grammarName, `${language}.wasm`),
+          resolve(root, 'node_modules', grammarName, 'wasm', wasmFileName),
+        ]),
         join(GRAMMAR_CACHE_DIR, wasmFileName),
       ];
 

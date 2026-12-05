@@ -3,7 +3,7 @@
 
 import type { Finding } from '../../../types/finding.js';
 import type { ScanFileContext } from '../../../types/scanner.js';
-import { createFinding, extractSnippet, matchPattern, isInCommentOrString, isPatternDefinitionContext, isInSafeASTContext } from '../../base-scanner.js';
+import { createFinding, extractSnippet, matchPattern, isInCommentOrString, isPatternDefinitionContext, isInSafeASTContext, isSafeSqlInterpolation } from '../../base-scanner.js';
 
 // ─── SQL Injection Detection ───────────────────────────────────────────────
 
@@ -16,8 +16,18 @@ const SQL_CONCAT_PATTERNS: Array<{ regex: RegExp; message: string }> = [
   },
   {
     // "SELECT * FROM " + table + " WHERE id = " + id
-    regex: /["'`](?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\s+[\w\s*,]+(?:FROM|INTO|SET|TABLE)\s+["'`]\s*\+\s*\w+/i,
+    regex: /["'`](?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\s+[\w\s*,]+(?:FROM|INTO|SET|TABLE)\s+["'`]\s*\+\s*[a-zA-Z_]\w*/i,
     message: 'SQL query built with string concatenation – use parameterized queries',
+  },
+  {
+    // sql = "SELECT * FROM users WHERE email = '" + email (C#, Java, JS, Python)
+    regex: /(?:\b(?:string|var|let|const|String)\s+\w+|\b(?:sql|query|cmdText|CommandText|stmt|q)\b)\s*\+?=\s*(?:"\s*(?:SELECT\b[^"]*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^"]*"|'\s*(?:SELECT\b[^']*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^']*')\s*\+\s*[a-zA-Z_]\w*/i,
+    message: 'SQL query built with string concatenation in WHERE/VALUES clause – vulnerable to SQL injection',
+  },
+  {
+    // c.execute("SELECT * FROM users WHERE username = '{}'".format(username)) or sql = "SELECT ...".format(...) (Python .format / % SQLi)
+    regex: /(?:\b\w+\s*\.\s*execute\s*\(\s*|\b(?:sql|query|stmt|q)\s*=\s*)(?:"(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^"]*(?:\{[^}]*\}[^"]*"\s*\.format\s*\(|%[sd][^"]*"\s*%)|'(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^']*(?:\{[^}]*\}[^']*'\s*\.format\s*\(|%[sd][^']*'\s*%))/i,
+    message: 'Python .format() or %-formatting used in SQL query – vulnerable to SQL injection. Use parameterized queries.',
   },
   {
     // `SELECT * FROM users WHERE id = ${userId}`  (template literal)
@@ -48,6 +58,21 @@ const SQL_CONCAT_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     // .where("name = '" + params[:name] + "'")
     regex: /\.where\s*\(\s*["'][^"']*["']\s*\+/i,
     message: 'ORM .where() with string concatenation – use parameterized form',
+  },
+  {
+    // Go fmt.Sprintf("SELECT ... %s", input) or Java String.format("SELECT ... %s", input)
+    regex: /(?:fmt\.Sprintf|String\.format)\s*\(\s*(?:"(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b[^"]*%[svqxXdf][^"]*"|`(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b[^`]*%[svqxXdf][^`]*`)/i,
+    message: 'Formatted string (fmt.Sprintf / String.format) used to build SQL query – vulnerable to SQL injection. Use parameterized placeholders (?, $1).',
+  },
+  {
+    // PHP SQL variable assignment with double-quoted variable interpolation: $query = "SELECT ... '$id'"
+    regex: /\$(?:query|sql|stmt|q)\s*\.?=\s*"(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^"]*(?:\$[a-zA-Z_]\w*|\{\$[a-zA-Z_]\w*\})[^"]*"/i,
+    message: 'PHP SQL query string built with variable interpolation – vulnerable to SQL injection. Use prepared statements.',
+  },
+  {
+    // PHP SQL variable assignment with dot concatenation: $query = "SELECT ... " . $id
+    regex: /\$(?:query|sql|stmt|q)\s*\.?=\s*["'](?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^"']*["']\s*\.\s*\$(?:_GET|_POST|_REQUEST|[a-zA-Z_]\w*)/i,
+    message: 'PHP SQL query built with string concatenation – vulnerable to SQL injection. Use prepared statements.',
   },
 ];
 
@@ -88,6 +113,16 @@ const SQL_ORM_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     regex: /(?:mysql_query|mysqli_query|pg_query|sqlite_query|\$pdo->query|\$db->query)\s*\(\s*"[^"]*(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^"]*(?:\$[a-zA-Z_]\w*|\{\$[a-zA-Z_]\w*\})[^"]*"/i,
     message: 'SQL query with PHP variable interpolation – vulnerable to SQL injection. Use prepared statements.',
   },
+  {
+    // Ruby on Rails ActiveRecord string interpolation: User.where("id = '#{params[:id]}'")
+    regex: /\.(?:where|find_by_sql|rewhere|order|group|having|joins|from|lock)\s*\(\s*"[^"]*#\{[^}]+\}[^"]*"/i,
+    message: 'Rails ActiveRecord query with string interpolation – vulnerable to SQL injection. Use hash or array conditions.',
+  },
+  {
+    // C# / .NET FromSqlRaw / ExecuteSqlRaw / SqlCommand with string interpolation or concatenation
+    regex: /(?:FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlCommand)\s*\(\s*(?:\$"[^"]*\{[^}]+\}[^"]*"|["'][^"']*["']\s*\+\s*\w+)/i,
+    message: '.NET SQL query built with string interpolation or concatenation – use FromSqlInterpolated or SqlParameter.',
+  },
 ];
 
 // ─── Command Injection Detection ───────────────────────────────────────────
@@ -125,8 +160,8 @@ const COMMAND_INJECTION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
   },
   {
     // eval(userInput)
-    regex: /\beval\s*\(\s*(?:req|request|params|query|body|args|input|user)\b/i,
-    message: 'eval() called with user-controlled input – code injection risk',
+    regex: /\beval\s*\(\s*(?:parseInt\s*\(\s*)?(?:req|request|params|query|body|args|input|user|code|expr|expression|formula|preTax|afterTax|roth)\b/i,
+    message: 'eval() called with user-controlled or dynamic input – code injection risk',
   },
   {
     // new Function(userInput)
@@ -134,9 +169,24 @@ const COMMAND_INJECTION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     message: 'new Function() with user input – code injection risk',
   },
   {
-    // Runtime.getRuntime().exec(input)  (Java)
-    regex: /Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(\s*\w+/i,
-    message: 'Runtime.exec with potentially user-controlled argument',
+    // Runtime.getRuntime().exec(input) or new ProcessBuilder(command) (Java)
+    regex: /(?:Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec|new\s+ProcessBuilder)\s*\(\s*(?:(?![`"']\s*\))\w+|["'](?:sh|bash|zsh|cmd(?:\.exe)?|powershell)["']\s*,\s*["'](?:-c|\/c)["']\s*,\s*(?![`"']))/i,
+    message: 'Java Runtime.exec / ProcessBuilder called with potentially user-controlled argument',
+  },
+  {
+    // Go exec.Command / exec.CommandContext with dynamic command binary or shell -c
+    regex: /\bexec\.Command(?:Context)?\s*\(\s*(?:(?:ctx|r\.Context\(\)|context\.\w+\([^)]*\))\s*,\s*)?(?:(?![`"'])(?:[a-zA-Z_]\w*(?:\[[^\]]+\])?)\s*,|["'](?:sh|bash|zsh|cmd(?:\.exe)?|powershell)["']\s*,\s*["'](?:-c|\/c)["']\s*,\s*(?![`"']))/,
+    message: 'Go exec.Command called with dynamic executable or shell -c – vulnerable to command injection',
+  },
+  {
+    // PHP shell_exec / exec / system / passthru / popen with string concatenation or variable interpolation
+    regex: /\b(?:shell_exec|exec|system|passthru|popen|proc_open)\s*\(\s*(?:["'][^"']*["']\s*\.\s*\$[a-zA-Z_]\w*|\$[a-zA-Z_]\w*\s*\.\s*["']|"[^"]*\$[a-zA-Z_]\w*[^"]*"|\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\b)/i,
+    message: 'PHP command execution with dynamic variable concatenation – vulnerable to command injection. Use escapeshellarg().',
+  },
+  {
+    // PHP eval() with dynamic concatenation or variable
+    regex: /\beval\s*\(\s*(?:['"][^'"]*['"]\s*\.\s*(?:file_get_contents|\$[a-zA-Z_]\w*)|\$[a-zA-Z_]\w*)/i,
+    message: 'PHP eval() called with dynamic content – remote code execution risk',
   },
 ];
 
@@ -187,6 +237,46 @@ const TEMPLATE_INJECTION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     // Jinja2 Environment with user input
     regex: /Environment\s*\([^)]*\)\s*\.from_string\s*\(\s*(?:req|request|params|query|body|args|input|user)\b/i,
     message: 'Jinja2 Environment.from_string with user input – SSTI',
+  },
+];
+
+// ─── Insecure Deserialization & Unsafe Reflection Detection ────────────────
+
+const DESERIALIZATION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
+  {
+    // Ruby Marshal.load / YAML.load
+    regex: /\b(?:Marshal|YAML)\.load\s*\(\s*(?![`"'])/,
+    message: 'Insecure deserialization via Marshal.load / YAML.load – can lead to Remote Code Execution (CWE-502)',
+  },
+  {
+    // Ruby on Rails constantize on request params
+    regex: /\bparams(?:\[[^\]]+\])+(?:\.\w+)*\.constantize\b/,
+    message: 'Unsafe reflection via constantize on user-controlled params – arbitrary class instantiation risk',
+  },
+  {
+    // Ruby on Rails Mass Assignment permit!
+    regex: /\bparams(?:\.\w+\([^)]*\))*\.permit!(?!\w)/,
+    message: 'Rails Strong Parameters bypassed with permit! – vulnerable to mass assignment (CWE-915)',
+  },
+  {
+    // Python pickle.loads / cPickle.loads / yaml.unsafe_load / marshal.loads
+    regex: /\b(?:c?pickle\.loads?|yaml\.unsafe_load|marshal\.loads?|jsonpickle\.decode)\s*\(\s*(?![`"'])/,
+    message: 'Insecure deserialization in Python (pickle/yaml.unsafe_load) – use yaml.safe_load or JSON instead',
+  },
+  {
+    // PHP unserialize on request input
+    regex: /\bunserialize\s*\(\s*\$(?:_GET|_POST|_REQUEST|_COOKIE)/i,
+    message: 'PHP unserialize() called on user input – vulnerable to PHP Object Injection (CWE-502)',
+  },
+  {
+    // Java ObjectInputStream / XMLDecoder .readObject() deserialization
+    regex: /\b(?:ObjectInputStream|XMLDecoder)\b[^;]*\.readObject\s*\(|\b(?:ois|in|inputStream|decoder)\.readObject\s*\(/,
+    message: 'Insecure Java deserialization via readObject() – vulnerable to Remote Code Execution (CWE-502)',
+  },
+  {
+    // Node.js node-serialize unserialize() or C# BinaryFormatter.Deserialize()
+    regex: /\b(?:serialize\.unserialize|BinaryFormatter\s*\(\s*\)\s*\.Deserialize|(?:formatter|bf)\.Deserialize)\s*\(/,
+    message: 'Insecure object deserialization (node-serialize / BinaryFormatter) – vulnerable to Remote Code Execution (CWE-502)',
   },
 ];
 
@@ -286,6 +376,23 @@ export function analyzeInjection(context: ScanFileContext): Finding[] {
     },
   }));
 
+  // Run insecure deserialization & unsafe reflection detection
+  findings.push(...detectPatterns(context, DESERIALIZATION_PATTERNS, {
+    ruleId: 'SEC-INJ-006',
+    category: 'injection',
+    subcategory: 'deserialization',
+    title: 'Insecure Deserialization / Unsafe Reflection',
+    severity: 'critical',
+    confidence: 'high',
+    cwe: ['CWE-502', 'CWE-470'],
+    owasp: ['A08:2021'],
+    tags: ['deserialization', 'rce', 'owasp-top10'],
+    fix: {
+      description: 'Avoid deserializing untrusted data with pickle, Marshal.load, YAML.load, or unserialize. Use safe formats like JSON or yaml.safe_load, and whitelist allowed classes.',
+      references: ['https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html'],
+    },
+  }));
+
   return findings;
 }
 
@@ -322,16 +429,10 @@ function detectPatterns(
       if (isInCommentOrString(match.lineContent, match.column)) continue;
       if (isPatternDefinitionContext(match.lineContent, match.column)) continue;
 
-      // For SQL injection template literals, skip if all ${...} interpolations are safe clause/index variables with parameterized bindings
+      // Skip SQL false positives: constants, literal-derived DDL, migration tables, structural template vars
       if (meta.ruleId === 'SEC-INJ-001' || meta.ruleId === 'SEC-INJ-002') {
-        const lines = content.split('\n');
-        const queryWindow = lines.slice(match.line - 1, Math.min(lines.length, match.line + 6)).join('\n');
-        if (queryWindow.includes('${')) {
-          const interpMatches = [...queryWindow.matchAll(/\$\{([^}]+)\}/g)].map(m => m[1].trim());
-          const allSafeSqlInterp = interpMatches.length > 0 && interpMatches.every(expr =>
-            /^(?:whereSql|whereClause|where|orderSql|orderBy|limitSql|joinSql|groupSql|havingSql|limIdx|offIdx|pIdx|paramIdx|idx|placeholder\w*|table|tableName|columns|fields|selectFields)$/i.test(expr)
-          );
-          if (allSafeSqlInterp) continue;
+        if (isSafeSqlInterpolation(content, filePath, match.line, match.lineContent)) {
+          continue;
         }
       }
 

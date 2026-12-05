@@ -14,12 +14,14 @@ export interface ScanFileContext {
   parser: Parser | null;
   config: DeepScanConfig;
   rules: Rule[];
+  /** Absolute lowercased paths of lockfiles discovered in the current scan run */
+  discoveredLockFiles?: Set<string>;
 }
 
 /** Interface that all scanner engines must implement */
 export interface IScanner {
   name: string;
-  type: 'security' | 'quality' | 'cve';
+  type: 'security' | 'quality' | 'cve' | 'ops';
 
   /** Initialize the scanner with configuration */
   initialize(config: DeepScanConfig): Promise<void>;

@@ -16,24 +16,30 @@ const QualityThresholdsSchema = z.object({
   maxFileLength: z.number().min(10).default(500),
   maxFunctionLength: z.number().min(5).default(50),
   maxNestingDepth: z.number().min(1).default(4),
-  minCommentRatio: z.number().min(0).max(1).default(0.1),
+  minCommentRatio: z.number().min(0).max(1).default(0.02),
 }).default({});
 
 const QualityScannerSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
   thresholds: QualityThresholdsSchema,
 }).default({});
 
 const CVEScannerSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
   sources: z.array(z.string()).default(['osv']),
   failOnSeverity: SeveritySchema.optional(),
+}).default({});
+
+const OpsScannerSchema = z.object({
+  enabled: z.boolean().default(true),
+  severity: z.array(SeveritySchema).default(['critical', 'high', 'medium', 'low']),
 }).default({});
 
 const ScannersSchema = z.object({
   security: SecurityScannerSchema,
   quality: QualityScannerSchema,
   cve: CVEScannerSchema,
+  ops: OpsScannerSchema,
 }).default({});
 
 const RulesSchema = z.object({
@@ -47,7 +53,7 @@ const PathsSchema = z.object({
   exclude: z.array(z.string()).default([
     'node_modules/', '.git/', 'vendor/', 'dist/', 'build/', '.venv/', 'venv/', '.next/', '.nuxt/', '.output/', 'target/',
     '**/node_modules/**', '**/.git/**', '**/vendor/**', '**/dist/**', '**/build/**', '**/.venv/**', '**/venv/**', '**/.next/**', '**/.nuxt/**', '**/.output/**', '**/target/**',
-    '**/*.min.js', '**/*.min.css', '**/*.bundle.js', '**/*.chunk.js', '**/*.map', '**/*.lock', '**/package-lock.json',
+    '**/*.min.js', '**/*.min.css', '**/*.bundle.js', '**/*.chunk.js', '**/*.map',
   ]),
 }).default({});
 

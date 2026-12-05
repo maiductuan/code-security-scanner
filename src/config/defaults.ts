@@ -40,9 +40,10 @@ function loadDefaultConfig(): DeepScanConfig {
         security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
         quality: {
           enabled: false,
-          thresholds: { maxComplexity: 15, maxCognitiveComplexity: 20, maxFileLength: 500, maxFunctionLength: 50, maxNestingDepth: 4, minCommentRatio: 0.1 }
+          thresholds: { maxComplexity: 15, maxCognitiveComplexity: 20, maxFileLength: 500, maxFunctionLength: 50, maxNestingDepth: 4, minCommentRatio: 0.02 }
         },
-        cve: { enabled: false, sources: ['osv'], failOnSeverity: 'critical' }
+        cve: { enabled: false, sources: ['osv'], failOnSeverity: 'critical' },
+        ops: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] }
       },
       rules: { include: ['*'], exclude: [], custom: [] },
       languages: ['auto'],
@@ -51,7 +52,7 @@ function loadDefaultConfig(): DeepScanConfig {
         exclude: [
           'node_modules/', '.git/', 'vendor/', 'dist/', 'build/', '.venv/', 'venv/', '.next/', '.nuxt/', '.output/', 'target/',
           '**/node_modules/**', '**/.git/**', '**/vendor/**', '**/dist/**', '**/build/**', '**/.venv/**', '**/venv/**', '**/.next/**', '**/.nuxt/**', '**/.output/**', '**/target/**',
-          '**/*.min.js', '**/*.min.css', '**/*.bundle.js', '**/*.chunk.js', '**/*.map', '**/*.lock', '**/package-lock.json',
+          '**/*.min.js', '**/*.min.css', '**/*.bundle.js', '**/*.chunk.js', '**/*.map',
         ]
       },
       output: { format: 'console', verbose: false, colors: true },
@@ -113,6 +114,7 @@ export const PRESETS: Record<string, Partial<DeepScanConfig>> = {
         },
       },
       cve: { enabled: false, sources: ['osv'] },
+      ops: { enabled: true, severity: ['critical', 'high'] },
     },
   },
 };

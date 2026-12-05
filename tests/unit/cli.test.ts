@@ -19,8 +19,18 @@ describe('CLI Scan Command Options', () => {
     cmd.parse(['node', 'deepscan', 'scan', '--quality', '--cve']);
     const opts = cmd.opts();
     expect(opts.security).toBeUndefined();
+    expect(opts.ops).toBeUndefined();
     expect(opts.quality).toBe(true);
     expect(opts.cve).toBe(true);
+  });
+
+  it('should parse --ops option correctly', () => {
+    const cmd = createScanCommand();
+    cmd.parse(['node', 'deepscan', 'scan', '--ops']);
+    const opts = cmd.opts();
+    expect(opts.ops).toBe(true);
+    expect(opts.security).toBeUndefined();
+    expect(opts.quality).toBeUndefined();
   });
 
   it('should automatically write HTML report to report.html when --format html is specified without output option', async () => {

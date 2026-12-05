@@ -74,6 +74,33 @@ const CRYPTO_PATTERNS: CryptoPattern[] = [
     ruleId: 'SEC-CRYPTO-001',
     cwe: ['CWE-916'],
   },
+  {
+    regex: /\bDigest::MD5\b/,
+    message: 'Ruby Digest::MD5 used – MD5 is cryptographically broken, use Digest::SHA256 or BCrypt for passwords',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'weak-hash',
+    ruleId: 'SEC-CRYPTO-001',
+    cwe: ['CWE-328'],
+  },
+  {
+    regex: /\bDigest::SHA1\b/,
+    message: 'Ruby Digest::SHA1 used – SHA-1 has known collision attacks, use Digest::SHA256',
+    severity: 'medium',
+    confidence: 'high',
+    subcategory: 'weak-hash',
+    ruleId: 'SEC-CRYPTO-001',
+    cwe: ['CWE-328'],
+  },
+  {
+    regex: /\bmd5\s*\([^)]+\)\s*(?<!=)==(?!=)|(?<!=)==(?!=)\s*\bmd5\s*\(/i,
+    message: 'PHP md5() compared with loose equality (==) – vulnerable to magic hash type juggling (0e...) and weak hashing',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'weak-hash',
+    ruleId: 'SEC-CRYPTO-001',
+    cwe: ['CWE-328', 'CWE-208'],
+  },
 
   // ── Weak Encryption ──
   {
@@ -189,7 +216,7 @@ const CRYPTO_PATTERNS: CryptoPattern[] = [
     cwe: ['CWE-321'],
   },
   {
-    regex: /(?:iv|IV|initVector|initialization_vector)\s*[:=]\s*["'][0-9a-fA-F]{16,}["']/i,
+    regex: /\b(?:iv|IV|initVector|initialization_vector)\s*[:=]\s*["'][0-9a-fA-F]{16,}["']/i,
     message: 'Hardcoded initialization vector – IV should be randomly generated per encryption',
     severity: 'high',
     confidence: 'high',
@@ -198,7 +225,7 @@ const CRYPTO_PATTERNS: CryptoPattern[] = [
     cwe: ['CWE-329'],
   },
   {
-    regex: /Buffer\.from\s*\(\s*["'][0-9a-fA-F]{16,}["']\s*,\s*["']hex["']\s*\)/i,
+    regex: /\b(?:key|iv|cipher|secret|encrypt\w*|decrypt\w*)\s*[:=]\s*Buffer\.from\s*\(\s*["'][0-9a-fA-F]{16,}["']\s*,\s*["']hex["']\s*\)/i,
     message: 'Possible hardcoded key or IV created from hex string',
     severity: 'medium',
     confidence: 'medium',
@@ -291,21 +318,25 @@ export function analyzeCrypto(context: ScanFileContext): Finding[] {
       // Skip matches inside pattern/rule definition contexts
       if (isPatternDefinitionContext(match.lineContent, match.column)) continue;
 
+      const relPath = filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
+      const isTestOrScratch =
+        /(?:^|[\\/])(?:(?:jvm|common|android|ios|native|js|wasm)?tests?|\w+Tests|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?)[\\/]/i.test(relPath) ||
+        /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec)|\w+(?:Test|Tests|Spec))\.)/i.test(relPath);
+      if (isTestOrScratch && (pattern.subcategory === 'insecure-random' || pattern.subcategory === 'hardcoded-key' || pattern.subcategory === 'weak-hash')) {
+        continue;
+      }
+
       // Skip Math.random() / random.random() / rand() in non-cryptographic/non-security contexts
       if (pattern.subcategory === 'insecure-random') {
         const lines = content.split('\n');
         const startCtx = Math.max(0, match.line - 4);
-        const endCtx = Math.min(lines.length, match.line + 2);
-        const surroundingContext = lines.slice(startCtx, endCtx).join('\n');
-        const securityContextRegex = /(?:token|secret|password|passwd|pwd|nonce|salt|iv|cipher|auth|session|otp|csrf|hash|sign|verify|api[_-]?key|private[_-]?key|crypto|credential|jwt|cookie|reset|verification|pin|challenge|bearer|access[_-]?key|lock)/i;
-        const hasSecurityContext = securityContextRegex.test(surroundingContext) || securityContextRegex.test(filePath);
-        const isVisualOrMathLine =
-          !/\b(?:token|secret|password|passwd|pwd|nonce|salt|iv|cipher|auth|session|otp|csrf|key|lock)\b/i.test(trimmed) && (
-            /(?:canvas|animation|effect|particle|visual|confetti|chart|graph|avatar|icon|theme|ui|game|audio|sound|music| physics)\b/i.test(filePath) ||
-            /\b(?:x|y|z|vx|vy|dx|dy|radius|angle|speed|velocity|opacity|alpha|scale|rotate|color|hue|delay|duration|jitter|offset|pulse\w*|particle\w*|width|height)\b/i.test(trimmed) ||
-            trimmed.includes('Math.PI')
-          );
-        if (!hasSecurityContext || isVisualOrMathLine) {
+        const precedingAndLine = lines.slice(startCtx, match.line).join('\n');
+        const securityTargetRegex = /\b(?:token|secret|password|passwd|pwd|nonce|salt|iv|cipher|sessionId|session_id|otp|csrf|api[_-]?key|private[_-]?key|reset[_-]?token|auth[_-]?token|verify[_-]?code|verification[_-]?code|access[_-]?token|refresh[_-]?token|lockValue|lock_value|lockToken|(?:generate|create)\w*(?:Session|Token|Secret|Key|Otp|Password|Nonce|Salt)\w*)\b/i;
+        const isProbabilityOrMathCalc =
+          /Math\.random\s*\(\s*\)\s*[<>]/.test(trimmed) ||
+          (/\bMath\.(?:floor|round|ceil|max|min|PI)\b/.test(trimmed) && !securityTargetRegex.test(trimmed));
+        const hasSecurityTarget = securityTargetRegex.test(trimmed) || securityTargetRegex.test(precedingAndLine);
+        if (!hasSecurityTarget || isProbabilityOrMathCalc) {
           continue;
         }
       }

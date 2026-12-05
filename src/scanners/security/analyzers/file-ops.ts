@@ -95,6 +95,26 @@ const FILE_OPS_PATTERNS: FileOpsPattern[] = [
     ruleId: 'SEC-FILE-001',
     cwe: ['CWE-98'],
   },
+  {
+    // PHP file_get_contents / readfile / fopen / unlink with dynamic path interpolation or superglobals
+    regex: /\b(?:file_get_contents|readfile|fopen|file_put_contents)\s*\(\s*[^)]*(?:\$_(?:GET|POST|REQUEST)|"[^"]*(?:\$[a-zA-Z_]\w*|\{\$[a-zA-Z_]\w*\})[^"]*")/i,
+    message: 'PHP file operation with dynamic path interpolation – vulnerable to path traversal (CWE-22)',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'path-traversal',
+    ruleId: 'SEC-FILE-001',
+    cwe: ['CWE-22'],
+  },
+  {
+    // Ruby on Rails send_file with dynamic variable
+    regex: /\bsend_file\s*(?:\(\s*|\s+)(?![`"':])[a-zA-Z_]\w*/,
+    message: 'Rails send_file called with dynamic path – validate path to prevent arbitrary file download (CWE-22)',
+    severity: 'high',
+    confidence: 'medium',
+    subcategory: 'path-traversal',
+    ruleId: 'SEC-FILE-001',
+    cwe: ['CWE-22'],
+  },
 
   // ── Unsafe File Permissions ──
   {
@@ -221,6 +241,11 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
       // Skip matches in safe AST contexts (string literals, comments, imports, type annotations)
       if (context.tree && isInSafeASTContext(context.tree, match.line, match.column)) continue;
 
+      // Skip infrastructure / daemon config files (e.g. nginx.conf `pid /tmp/nginx.pid;`) for temp-file rule
+      if (pattern.ruleId === 'SEC-FILE-003' && /\.(?:conf|cnf|ini|cfg|toml|service|socket)$/i.test(filePath)) {
+        continue;
+      }
+
       // Skip comments and import/export statements
       const trimmed = match.lineContent.trimStart();
       if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.startsWith('/*')) {
@@ -275,25 +300,25 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
         }
       }
 
-      // Skip multer low-severity warning if fileFilter or limits are configured in the file
+      // Skip multer low-severity warning if fileFilter, limits, or custom diskStorage filename generator are configured in the file
       if (pattern.ruleId === 'SEC-FILE-004' && pattern.confidence === 'low') {
-        if (/\b(?:fileFilter|limits)\s*:/.test(content)) {
+        if (/\b(?:fileFilter|limits|filename)\s*:/.test(content)) {
           continue;
         }
       }
 
       // For medium/high path-traversal patterns that match generic variables (not explicit req./request./$_GET),
-      // skip if path confinement (.startsWith / path.basename) is used nearby or if the file has no HTTP request input
+      // skip if path confinement (.startsWith / path.basename) is used nearby or if the 15-line window has no HTTP request input
       if (pattern.ruleId === 'SEC-FILE-001' && pattern.confidence !== 'low') {
-        const hasExplicitReqSource = /\b(?:req\.|request\.|params\.|query\.|body\.|\$_(?:GET|POST|REQUEST)|r\.URL)/i.test(match.lineContent);
+        const hasExplicitReqSource = /(?:\b(?:req\.|request\.|params\.|query\.|body\.|r\.URL)|\$_(?:GET|POST|REQUEST))/i.test(match.lineContent);
         if (!hasExplicitReqSource) {
           const lines = content.split('\n');
-          const nearby = lines.slice(Math.max(0, match.line - 5), Math.min(lines.length, match.line + 5)).join('\n');
-          if (/\b(?:basename\s*\(|\.startsWith\s*\()/i.test(nearby)) {
+          const nearby = lines.slice(Math.max(0, match.line - 15), Math.min(lines.length, match.line + 5)).join('\n');
+          if (/\b(?:basename\s*\(|\.startsWith\s*\()/.test(nearby)) {
             continue;
           }
-          const fileHasHttpSources = /\b(?:req\b|request\b|r\.URL|http\.Request|\$_(?:GET|POST|REQUEST)|@Query|@Param|@Body|express|fastify|flask|fastapi)\b/i.test(content);
-          if (!fileHasHttpSources) {
+          const windowHasHttpSources = /(?:\b(?:req\.|request\.|r\.URL|http\.Request|params\[)|\$_(?:GET|POST|REQUEST)\b|@(?:Query|Param|Body)\b)/i.test(nearby);
+          if (!windowHasHttpSources) {
             continue;
           }
         }

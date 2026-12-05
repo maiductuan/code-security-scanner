@@ -1,0 +1,287 @@
+rules:
+  # ── Operations: OOM & Unbounded Memory ──
+  - id: ops/unbounded-query
+    name: Unbounded Database / ORM Query Without Pagination
+    description: Detects database or ORM queries that load all rows into memory without pagination, LIMIT, or streaming, which can trigger OOM kills under production load
+    category: oom-memory
+    subcategory: unbounded-query
+    severity: high
+    confidence: high
+    cwe: [CWE-400, CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php, java, go, ruby, csharp]
+    patterns:
+      - regex: "\\.(?:findMany|findAll|getMany)\\s*\\("
+        message: Unbounded ORM query without pagination or limit
+      - regex: "::all\\s*\\(\\s*\\)"
+        message: Unbounded Eloquent ::all() query without pagination
+      - regex: "\\.objects\\.all\\s*\\(\\s*\\)"
+        message: Unbounded Django QuerySet.all() without pagination or slice
+    fix:
+      description: Add pagination (limit/offset or cursor-based pagination), enforce a maximum page size, or stream rows in batches
+      replacement: "Use take/limit + skip/cursor or paginate() with a bounded page size (e.g., Math.min(limit, 100))"
+    tags: [ops, oom-kill, pagination, memory, reliability]
+    references:
+      - https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/
+      - https://cwe.mitre.org/data/definitions/400.html
+      - https://cwe.mitre.org/data/definitions/770.html
+
+  - id: ops/unbounded-buffer
+    name: Unbounded File or HTTP Body Buffering in Memory
+    description: Detects reading entire HTTP request bodies or uploaded files into memory without enforcing size limits, risking OOM crashes
+    category: oom-memory
+    subcategory: unbounded-buffer
+    severity: high
+    confidence: high
+    cwe: [CWE-400, CWE-789]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, go, python, java]
+    patterns:
+      - regex: "memoryStorage\\s*\\(\\s*\\)"
+        message: In-memory file upload storage without fileSize limits
+      - regex: "(?:io|ioutil)\\.ReadAll\\s*\\(\\s*(?:r|req|request|resp|response)\\.Body\\s*\\)"
+        message: Unbounded io.ReadAll on HTTP body without MaxBytesReader or LimitReader
+    fix:
+      description: Enforce strict maximum payload/file size limits (e.g., http.MaxBytesReader, multer limits.fileSize) or stream directly to disk/object storage
+    tags: [ops, oom-kill, memory, streaming]
+    references:
+      - https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/
+      - https://cwe.mitre.org/data/definitions/789.html
+
+  - id: ops/unbounded-pagination-limit
+    name: Unbounded Client-Controlled Pagination Limit
+    description: Detects passing client-supplied pageSize or limit parameters directly into database queries without server-side upper-bound clamping
+    category: oom-memory
+    subcategory: unbounded-pagination-limit
+    severity: high
+    confidence: high
+    cwe: [CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php, java]
+    patterns:
+      - regex: "\\.(?:limit|take|paginate)\\s*\\(\\s*[^)]*(?:req\\.query|request\\.args|request\\.GET|\\$request->|pageSize|perPage)"
+        message: Client-controlled pagination limit passed without clamping
+    fix:
+      description: Clamp client-supplied limit/pageSize values with an explicit upper bound (e.g., Math.min(Math.max(1, limit), 100))
+    tags: [ops, oom-kill, pagination, dos]
+    references:
+      - https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/
+      - https://cwe.mitre.org/data/definitions/770.html
+
+  - id: ops/unbounded-memory-growth
+    name: Unbounded In-Memory Cache or Collection Growth
+    description: Detects module-level or static caches, stores, and buffers that grow indefinitely on requests without eviction or max-size limits
+    category: oom-memory
+    subcategory: unbounded-memory-growth
+    severity: high
+    confidence: medium
+    cwe: [CWE-400, CWE-401]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, java]
+    patterns:
+      - regex: "(?:cache|store|sessions|history|buffer|metrics)\\s*=\\s*new\\s+(?:Map|Set)\\s*\\("
+        message: Potentially unbounded in-memory Map/Set cache without eviction or max-size cap
+    fix:
+      description: Use a bounded LRU/TTL cache (e.g., lru-cache, cachetools.TTLCache, Caffeine) or external store like Redis with eviction policies
+    tags: [ops, oom-kill, memory-leak, cache]
+    references:
+      - https://cwe.mitre.org/data/definitions/400.html
+      - https://cwe.mitre.org/data/definitions/401.html
+
+  # ── Operations: Timeouts & Resilience ──
+  - id: ops/missing-timeout
+    name: Outbound HTTP Client Without Timeout
+    description: Detects outbound HTTP calls and clients configured without an explicit timeout, risking thread/worker exhaustion when upstream services hang
+    category: timeout-resilience
+    subcategory: missing-timeout
+    severity: medium
+    confidence: high
+    cwe: [CWE-400, CWE-1088]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go, java, php]
+    patterns:
+      - regex: "http\\.(?:Get|Post|PostForm|Head)\\s*\\("
+        message: Go http.DefaultClient call without timeout
+      - regex: "\\b(?:requests|httpx)\\.(?:get|post|put|patch|delete|head|request)\\s*\\("
+        message: Python HTTP request without explicit timeout parameter
+    fix:
+      description: "Always set explicit connect and read/request timeouts on outbound HTTP clients (e.g., timeout=5, AbortSignal.timeout(5000), http.Client with Timeout)"
+    tags: [ops, resilience, timeout, availability]
+    references:
+      - https://cwe.mitre.org/data/definitions/1088.html
+
+  - id: ops/unbounded-retry
+    name: Unbounded Retry Loop Without Max Attempts
+    description: Detects infinite loops performing network or database I/O without a maximum retry count or cancellation check
+    category: timeout-resilience
+    subcategory: unbounded-retry
+    severity: high
+    confidence: high
+    cwe: [CWE-835, CWE-400]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go, java, php]
+    patterns:
+      - regex: "\\bwhile\\s*\\(\\s*true\\s*\\)|\\bwhile\\s+True\\s*:"
+        message: Potentially unbounded retry loop around I/O operation
+    fix:
+      description: Bound retry loops with a maximum attempt limit, exponential backoff with jitter, and context/cancellation checks
+    tags: [ops, resilience, retry, infinite-loop]
+    references:
+      - https://cwe.mitre.org/data/definitions/835.html
+
+  - id: ops/unsafe-pool-config
+    name: Unsafe Database or Connection Pool Configuration
+    description: Detects connection pools explicitly configured with unlimited connections or zero acquire timeouts
+    category: timeout-resilience
+    subcategory: unsafe-pool-config
+    severity: medium
+    confidence: high
+    cwe: [CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go, java]
+    patterns:
+      - regex: "connectionLimit\\s*:\\s*0\\b|SetMaxOpenConns\\s*\\(\\s*0\\s*\\)"
+        message: Unbounded database connection pool limit (0 = unlimited)
+    fix:
+      description: Configure explicit finite maximum pool sizes and acquire timeouts appropriate for your database capacity
+    tags: [ops, resilience, database, pool]
+    references:
+      - https://cwe.mitre.org/data/definitions/770.html
+
+  # ── Operations: Resource & Connection Leaks ──
+  - id: ops/unclosed-resource
+    name: Unclosed HTTP Response, DB Connection, or File Handle
+    description: Detects opened connections, HTTP responses, or file handles that are not reliably closed or released
+    category: resource-leaks
+    subcategory: unclosed-resource
+    severity: high
+    confidence: high
+    cwe: [CWE-404, CWE-772]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go, java]
+    patterns:
+      - regex: "\\b\\w+\\.connect\\s*\\(\\s*\\)"
+        message: Acquired database connection without visible release() in finally block
+    fix:
+      description: Ensure every opened resource is closed in a finally block, defer statement, try-with-resources, or Python with context manager
+    tags: [ops, resource-leak, file-descriptor, connection-leak]
+    references:
+      - https://cwe.mitre.org/data/definitions/404.html
+      - https://cwe.mitre.org/data/definitions/772.html
+
+  - id: ops/timer-listener-leak
+    name: Uncleaned Timer or Event Listener in Request/Effect Scope
+    description: Detects setInterval timers or event listeners registered inside request handlers or effects without cleanup
+    category: resource-leaks
+    subcategory: timer-listener-leak
+    severity: medium
+    confidence: medium
+    cwe: [CWE-401, CWE-772]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript]
+    patterns:
+      - regex: "\\bsetInterval\\s*\\("
+        message: setInterval inside handler/effect without corresponding clearInterval
+    fix:
+      description: Always pair setInterval with clearInterval and event listeners with off/removeListener in cleanup or finally blocks
+    tags: [ops, memory-leak, timer, event-listener]
+    references:
+      - https://cwe.mitre.org/data/definitions/401.html
+
+  - id: ops/per-request-db-client
+    name: Database or Cache Client Instantiated Per Request
+    description: Detects creating new database pools, ORM clients, or Redis connections inside HTTP route handlers, causing connection exhaustion
+    category: resource-leaks
+    subcategory: per-request-db-client
+    severity: high
+    confidence: high
+    cwe: [CWE-770, CWE-404]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php]
+    patterns:
+      - regex: "new\\s+(?:PrismaClient|Pool|MongoClient|Redis)\\s*\\("
+        message: Database/cache client instantiated inside a request handler instead of module-level singleton
+    fix:
+      description: Instantiate database pools and ORM/cache clients once at application startup and reuse the shared singleton across requests
+    tags: [ops, connection-exhaustion, database, scalability]
+    references:
+      - https://cwe.mitre.org/data/definitions/770.html
+
+  # ── Operations: Performance & Bottlenecks ──
+  - id: ops/n-plus-one-query
+    name: N+1 Database Query or HTTP Call Inside Loop
+    description: Detects executing database queries or outbound HTTP requests inside loops, causing latency spikes and DB exhaustion
+    category: ops-performance
+    subcategory: n-plus-one-query
+    severity: high
+    confidence: high
+    cwe: [CWE-1050]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php, java]
+    patterns:
+      - regex: "await\\s+.*\\.(?:findUnique|findFirst|findOne|findById|query)\\s*\\("
+        message: Potential N+1 query executed inside a loop
+    fix:
+      description: Batch lookups outside the loop using WHERE IN (...), JOINs, DataLoader, or eager loading (include/with)
+    tags: [ops, performance, n-plus-one, database]
+    references:
+      - https://cwe.mitre.org/data/definitions/1050.html
+
+  - id: ops/blocking-sync-io
+    name: Synchronous Blocking I/O or Crypto in Async Handler
+    description: Detects synchronous filesystem, child_process, compression, or hashing calls inside async handlers that block the Node.js event loop
+    category: ops-performance
+    subcategory: blocking-sync-io
+    severity: high
+    confidence: high
+    cwe: [CWE-400, CWE-1050]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript]
+    patterns:
+      - regex: "\\bfs\\.(?:readFileSync|writeFileSync|readdirSync|statSync)\\s*\\("
+        message: Synchronous fs.*Sync call inside async or HTTP handler blocks the event loop
+    fix:
+      description: Replace *Sync calls with async equivalents (fs.promises.*, streams, async bcrypt/crypto) inside request handlers
+    tags: [ops, event-loop, blocking-io, performance]
+    references:
+      - https://nodejs.org/en/docs/guides/dont-block-the-event-loop
+      - https://cwe.mitre.org/data/definitions/1050.html
+
+  - id: ops/unbounded-promise-all
+    name: Unbounded Concurrent Promise.all Fan-Out
+    description: Detects Promise.all(items.map(async ...)) over arbitrary-length arrays performing I/O without concurrency limits
+    category: ops-performance
+    subcategory: unbounded-promise-all
+    severity: medium
+    confidence: medium
+    cwe: [CWE-400, CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript]
+    patterns:
+      - regex: "Promise\\.all\\s*\\(\\s*[\\w$.]+\\.map\\s*\\(\\s*async\\b"
+        message: Unbounded Promise.all fan-out over array without concurrency limit
+    fix:
+      description: Bound concurrency using p-limit, p-map, or batch chunking to avoid exhausting sockets, DB pools, or memory
+    tags: [ops, concurrency, backpressure, scalability]
+    references:
+      - https://cwe.mitre.org/data/definitions/400.html
+
+  - id: ops/redos
+    name: Catastrophic Backtracking Regular Expression (ReDoS)
+    description: Detects nested quantifiers in regular expressions that can cause exponential CPU usage and freeze the worker thread
+    category: ops-performance
+    subcategory: redos
+    severity: high
+    confidence: high
+    cwe: [CWE-1333]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, java, go, php]
+    patterns:
+      - regex: "\\([^()\\\\]*[+*][^()\\\\]*\\)[+*]"
+        message: Nested quantifier regex vulnerable to catastrophic backtracking (ReDoS)
+    fix:
+      description: Rewrite the regex to avoid nested quantifiers, use atomic groups/possessive quantifiers where supported, or use a linear-time regex engine (RE2)
+    tags: [ops, redos, cpu-exhaustion, dos]
+    references:
+      - https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS
+      - https://cwe.mitre.org/data/definitions/1333.html

@@ -13,6 +13,9 @@ Thumbs.db
 report.html
 report.json
 evaluation-report.html
+evaluation-raw.json
 evaluation-summary.txt
+benchmark-summary.json
+.benchmark-repos/
 .deepscan/
 

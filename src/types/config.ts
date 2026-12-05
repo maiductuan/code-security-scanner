@@ -28,6 +28,11 @@ export interface CVEScannerConfig {
   failOnSeverity?: Severity;
 }
 
+export interface OpsScannerConfig {
+  enabled: boolean;
+  severity: Severity[];
+}
+
 /** AI validation configuration */
 export interface AIConfig {
   enabled: boolean;
@@ -77,6 +82,7 @@ export interface DeepScanConfig {
     security: SecurityScannerConfig;
     quality: QualityScannerConfig;
     cve: CVEScannerConfig;
+    ops: OpsScannerConfig;
   };
   rules: RulesConfig;
   languages: string[];

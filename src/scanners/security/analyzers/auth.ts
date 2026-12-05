@@ -218,13 +218,42 @@ const AUTH_PATTERNS: AuthPattern[] = [
     cwe: ['CWE-20'],
   },
   {
-    regex: /DEBUG\s*=\s*True/,
-    message: 'Debug mode enabled in production configuration',
+    regex: /\bDEBUG\s*=\s*True\b|\bapp\.run\s*\([^)]*\bdebug\s*=\s*True\b/,
+    message: 'Debug mode enabled in application configuration – can expose interactive debugger or stack traces',
     severity: 'medium',
     confidence: 'medium',
     subcategory: 'middleware',
     ruleId: 'SEC-AUTH-005',
     cwe: ['CWE-489'],
+  },
+  {
+    regex: /\b(?:resp|response)\.set_cookie\s*\((?![^)]*\bhttponly\s*=\s*True)[^)]+\)/i,
+    message: 'Flask set_cookie called without httponly=True – cookie is accessible to client-side scripts',
+    severity: 'medium',
+    confidence: 'medium',
+    subcategory: 'session',
+    ruleId: 'SEC-AUTH-003',
+    cwe: ['CWE-1004'],
+  },
+  {
+    regex: /&?http\.Cookie\s*\{\s*Name\s*:\s*[^}]*Value\s*:\s*(?![^}]*HttpOnly\s*:\s*true)[^}]*\}/s,
+    message: 'Go http.Cookie created without HttpOnly: true – cookie is accessible to client-side scripts',
+    severity: 'medium',
+    confidence: 'medium',
+    subcategory: 'session',
+    ruleId: 'SEC-AUTH-003',
+    cwe: ['CWE-1004'],
+  },
+
+  // ── Non-constant-time secret / master key comparison (Timing Attack) ──
+  {
+    regex: /\b(?:masterKey|adminKey|internalSecret|apiSecret|webhookSecret|secretKey|adminPassword|ADMIN_SECRET_KEY|ADMIN_PASSWORD|INTERNAL_SECRET|API_SECRET|WEBHOOK_SECRET)\b\s*===?\s*(?!null\b|undefined\b|""|''|true\b|false\b)\S+|\S+\s*===?\s*\b(?:masterKey|adminKey|internalSecret|apiSecret|webhookSecret|secretKey|adminPassword|ADMIN_SECRET_KEY|ADMIN_PASSWORD|INTERNAL_SECRET|API_SECRET|WEBHOOK_SECRET)\b/i,
+    message: 'Secret or master key compared using standard equality (=== / ==) – vulnerable to timing side-channel attacks (CWE-208). Use crypto.timingSafeEqual()',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'timing-attack',
+    ruleId: 'SEC-AUTH-006',
+    cwe: ['CWE-208'],
   },
 ];
 
@@ -254,6 +283,19 @@ export function analyzeAuth(context: ScanFileContext): Finding[] {
 
       // Skip matches inside pattern/rule definition contexts
       if (isPatternDefinitionContext(match.lineContent, match.column)) continue;
+
+      // Skip localhost-only Python dev server entrypoint `if __name__ == "__main__": app.run(debug=True)`
+      if (
+        pattern.ruleId === 'SEC-AUTH-005' &&
+        /\bapp\.run\s*\([^)]*\bdebug\s*=\s*True\b/.test(match.lineContent) &&
+        !/host\s*=\s*["']0\.0\.0\.0["']/.test(match.lineContent)
+      ) {
+        const lines = content.split('\n');
+        const prevWindow = lines.slice(Math.max(0, match.line - 4), match.line - 1).join('\n');
+        if (/if\s+__name__\s*==\s*["']__main__["']\s*:/.test(prevWindow)) {
+          continue;
+        }
+      }
 
       const snippet = extractSnippet(content, match.line);
       findings.push(

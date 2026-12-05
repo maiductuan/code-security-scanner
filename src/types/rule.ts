@@ -64,7 +64,7 @@ export interface RuleCategory {
   id: string;
   name: string;
   description: string;
-  scanner: 'security' | 'quality';
+  scanner: 'security' | 'quality' | 'ops';
 }
 
 /** Default rule categories */
@@ -76,6 +76,11 @@ export const RULE_CATEGORIES: RuleCategory[] = [
   { id: 'auth', name: 'Authentication & Authorization', description: 'Weak auth patterns, missing authorization', scanner: 'security' },
   { id: 'crypto', name: 'Cryptography', description: 'Weak algorithms, insecure random, hardcoded keys', scanner: 'security' },
   { id: 'file-ops', name: 'File Operations', description: 'Path traversal, unsafe uploads, directory listing', scanner: 'security' },
+  // Operations & Reliability categories
+  { id: 'oom-memory', name: 'OOM & Unbounded Memory', description: 'Unbounded queries without pagination, full-body buffering, uncapped page limits, and unbounded caches', scanner: 'ops' },
+  { id: 'timeout-resilience', name: 'Timeouts & Resilience', description: 'Missing HTTP/client timeouts, unbounded retry loops, and unsafe pool limits', scanner: 'ops' },
+  { id: 'resource-leaks', name: 'Resource & Connection Leaks', description: 'Unclosed handles/connections, per-request DB clients, and uncleaned timers or listeners', scanner: 'ops' },
+  { id: 'ops-performance', name: 'Operational Bottlenecks', description: 'N+1 queries in loops, blocking sync I/O in async handlers, unbounded Promise.all fan-out, and ReDoS', scanner: 'ops' },
   // Quality categories
   { id: 'complexity', name: 'Complexity', description: 'Cyclomatic and cognitive complexity issues', scanner: 'quality' },
   { id: 'duplication', name: 'Code Duplication', description: 'Duplicated code blocks', scanner: 'quality' },

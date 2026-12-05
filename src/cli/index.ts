@@ -3,8 +3,9 @@ import { createScanCommand } from './commands/scan.js';
 import { createInitCommand } from './commands/init.js';
 import { createRulesCommand } from './commands/rules.js';
 import { createReportCommand } from './commands/report.js';
+import { DEEPSCAN_VERSION } from '../version.js';
 
-const VERSION = '1.2.0';
+const VERSION = DEEPSCAN_VERSION;
 
 /**
  * Create the DeepScan CLI application

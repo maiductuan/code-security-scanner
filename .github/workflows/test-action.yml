@@ -1,0 +1,71 @@
+name: Test GitHub Action
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'action.yml'
+      - 'src/**'
+      - 'rules/**'
+      - 'package.json'
+      - '.github/workflows/test-action.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'action.yml'
+      - 'src/**'
+      - 'rules/**'
+      - 'package.json'
+      - '.github/workflows/test-action.yml'
+
+jobs:
+  test-composite-action:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan safe controller (expect 0 findings & exit code 0)
+        id: safe-scan
+        uses: ./
+        with:
+          path: 'examples/node-backend/controllers/orderController-safe.js'
+          scanners: 'security,ops'
+          format: 'sarif'
+          output: 'safe-results.sarif'
+          upload-sarif: 'false'
+
+      - name: Assert safe scan outputs
+        shell: bash
+        run: |
+          if [ "${{ steps.safe-scan.outputs.exit-code }}" != "0" ]; then
+            echo "Expected exit code 0, got ${{ steps.safe-scan.outputs.exit-code }}"
+            exit 1
+          fi
+          if [ "${{ steps.safe-scan.outputs.findings-count }}" != "0" ]; then
+            echo "Expected 0 findings, got ${{ steps.safe-scan.outputs.findings-count }}"
+            exit 1
+          fi
+
+      - name: Scan vulnerable operational controller (expect >= 4 findings in SARIF)
+        id: vuln-scan
+        uses: ./
+        with:
+          path: 'examples/node-backend/controllers/orderController.js'
+          scanners: 'security,ops'
+          format: 'sarif'
+          output: 'vuln-results.sarif'
+          upload-sarif: 'false'
+          fail-on: 'none'
+
+      - name: Assert vulnerable SARIF report
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const sarif = JSON.parse(fs.readFileSync("vuln-results.sarif", "utf8"));
+            if (sarif.version !== "2.1.0") throw new Error("Invalid SARIF version");
+            const count = sarif.runs.reduce((s, r) => s + r.results.length, 0);
+            if (count < 4) throw new Error(`Expected >= 4 findings, got ${count}`);
+            console.log(`Verified SARIF v2.1.0 report with ${count} operational findings.`);
+          '

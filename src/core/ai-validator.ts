@@ -35,20 +35,31 @@ export class AIValidator {
     const toValidate = findings.slice(0, this.config.maxFindings || 20);
     consola.info(`AI validating ${toValidate.length} findings...`);
 
-    const validated: Finding[] = [];
+    // Process up to 4 findings concurrently while preserving output order
+    const validatedSubset = new Array<Finding>(toValidate.length);
+    const concurrency = Math.min(4, Math.max(1, toValidate.length));
+    let nextIndex = 0;
 
-    for (const finding of toValidate) {
-      try {
-        const result = await this.validateSingleFinding(finding);
-        validated.push({
-          ...finding,
-          aiValidation: result,
-        });
-      } catch (error) {
-        consola.debug(`AI validation failed for ${finding.id}:`, error);
-        validated.push(finding);
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (nextIndex < toValidate.length) {
+        const idx = nextIndex++;
+        const finding = toValidate[idx];
+        try {
+          const result = await this.validateSingleFinding(finding);
+          validatedSubset[idx] = {
+            ...finding,
+            aiValidation: result,
+          };
+        } catch (error) {
+          consola.debug(`AI validation failed for ${finding.id}:`, error);
+          validatedSubset[idx] = finding;
+        }
       }
-    }
+    });
+
+    await Promise.all(workers);
+
+    const validated: Finding[] = [...validatedSubset];
 
     // Add remaining unvalidated findings
     for (let i = toValidate.length; i < findings.length; i++) {
@@ -154,6 +165,7 @@ ${finding.context ? `**Context:** This code is in a ${finding.context.type} cont
         temperature: this.config.temperature || 0.1,
         max_tokens: 500,
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -184,6 +196,7 @@ ${finding.context ? `**Context:** This code is in a ${finding.context.type} cont
         messages: [{ role: 'user', content: prompt }],
         temperature: this.config.temperature || 0.1,
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -210,6 +223,7 @@ ${finding.context ? `**Context:** This code is in a ${finding.context.type} cont
         stream: false,
         options: { temperature: this.config.temperature || 0.1 },
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -293,6 +307,7 @@ ${finding.context ? `**Context:** This code is in a ${finding.context.type} cont
         temperature: this.config.temperature || 0.1,
         max_tokens: 500,
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {

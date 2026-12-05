@@ -7,7 +7,7 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type Confidence = 'high' | 'medium' | 'low';
 
 /** Scanner engine types */
-export type ScannerType = 'security' | 'quality' | 'cve';
+export type ScannerType = 'security' | 'quality' | 'cve' | 'ops';
 
 /** Source location in a file */
 export interface SourceLocation {

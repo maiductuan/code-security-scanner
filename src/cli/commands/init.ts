@@ -26,7 +26,7 @@ export function createInitCommand(): Command {
               severity: ['critical', 'high', 'medium', 'low'],
             },
             quality: {
-              enabled: true,
+              enabled: false,
               thresholds: {
                 maxComplexity: 15,
                 maxFileLength: 500,
@@ -34,8 +34,12 @@ export function createInitCommand(): Command {
               },
             },
             cve: {
-              enabled: true,
+              enabled: false,
               sources: ['osv'],
+            },
+            ops: {
+              enabled: true,
+              severity: ['critical', 'high', 'medium', 'low'],
             },
           },
           rules: {

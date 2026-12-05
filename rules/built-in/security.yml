@@ -155,8 +155,10 @@ rules:
     patterns:
       - regex: "(?:password|passwd|pwd|secret|api_key|apikey|api_secret|access_key|access_token|auth_token|private_key)\\s*[:=]\\s*[\"'][^\"']{8,}[\"']"
         message: Hardcoded secret value detected
-      - regex: "(?:process\\.env\\.[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*)\\s*(?:\\|\\||\\?\\?)\\s*[\"'][^\"']{4,}[\"']"
+      - regex: "process\\.env\\.(?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*\\s*(?:\\|\\||\\?\\?)\\s*[\"'][^\"']{4,}[\"']"
         message: Hardcoded fallback secret in environment variable expression
+      - regex: "\\b(?:env|os\\.getenv|getenv)\\s*\\(\\s*[\"'](?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*[\"']\\s*,\\s*[\"'][^\"']{4,}[\"']\\s*\\)"
+        message: Hardcoded fallback secret in environment lookup (env/getenv)
       - regex: "GOCSPX-[0-9A-Za-z\\-_]{28}"
         message: Google OAuth Client Secret detected
       - regex: "AKIA[0-9A-Z]{16}"

@@ -9,7 +9,7 @@ import { createFinding } from '../../base-scanner.js';
 
 // ─── Default Thresholds ────────────────────────────────────────────────────
 
-const DEFAULT_MIN_COMMENT_RATIO = 0.1;
+const DEFAULT_MIN_COMMENT_RATIO = 0.02;
 
 // ─── Metrics Interface ────────────────────────────────────────────────────
 
@@ -35,8 +35,8 @@ function getCommentPatterns(language: string): CommentPatterns {
     case 'python':
       return {
         singleLine: [/^\s*#/],
-        multiLineStart: /^\s*(?:"""|''')/,
-        multiLineEnd: /(?:"""|''')\s*$/,
+        multiLineStart: /^\s*[rRuUbBfF]{0,2}(?:"""|''')/,
+        multiLineEnd: /(?:"""|''')/,
       };
     case 'html':
     case 'xml':
@@ -89,6 +89,7 @@ export function calculateMetrics(content: string, language: string): CodeMetrics
   let commentLines = 0;
   let blankLines = 0;
   let inMultiLineComment = false;
+  let pyDocDelim: '"""' | "'''" | null = null;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -99,10 +100,15 @@ export function calculateMetrics(content: string, language: string): CodeMetrics
       continue;
     }
 
-    // Multi-line comment handling
+    // Multi-line comment / Python docstring handling
     if (inMultiLineComment) {
       commentLines++;
-      if (patterns.multiLineEnd.test(trimmed)) {
+      if (language === 'python' && pyDocDelim) {
+        if (trimmed.includes(pyDocDelim)) {
+          inMultiLineComment = false;
+          pyDocDelim = null;
+        }
+      } else if (patterns.multiLineEnd.test(trimmed)) {
         inMultiLineComment = false;
       }
       continue;
@@ -111,16 +117,14 @@ export function calculateMetrics(content: string, language: string): CodeMetrics
     // Check for multi-line comment start
     if (patterns.multiLineStart.test(trimmed)) {
       commentLines++;
-      // Check if multi-line comment ends on same line
-      if (!patterns.multiLineEnd.test(trimmed) || trimmed === '/**/') {
-        // For patterns where start and end are the same (Python docstrings)
-        if (patterns.multiLineStart.source === patterns.multiLineEnd.source) {
-          // Count opening triple-quotes on the line
-          const startMatches = trimmed.match(patterns.multiLineStart);
-          if (startMatches && (trimmed.match(/"""/g) || []).length < 2 && (trimmed.match(/'''/g) || []).length < 2) {
-            inMultiLineComment = true;
-          }
-        } else if (!patterns.multiLineEnd.test(trimmed.substring(trimmed.indexOf('/*') + 2))) {
+      if (language === 'python') {
+        const delim = trimmed.includes('"""') ? '"""' : "'''";
+        if (trimmed.split(delim).length - 1 < 2) {
+          inMultiLineComment = true;
+          pyDocDelim = delim;
+        }
+      } else if (!patterns.multiLineEnd.test(trimmed) || trimmed === '/**/') {
+        if (!patterns.multiLineEnd.test(trimmed.substring(trimmed.indexOf('/*') + 2))) {
           inMultiLineComment = true;
         }
       }
@@ -166,13 +170,22 @@ export function analyzeMetrics(context: ScanFileContext): Finding[] {
 
   if (content.length < 10) return findings;
 
+  // Skip test/spec/fixture/migration/config files where strict comment ratios add unnecessary noise
+  if (
+    /(?:seeder|migration|factory|alembic[\\/]versions|config[\\/]|(?:^|[\\/])(?:tests?|__tests__|specs?|fixtures?|mocks?)[\\/])|(?:\.(?:test|spec|config)\.|(?:^|[\\/])test_)/i.test(
+      filePath,
+    )
+  ) {
+    return findings;
+  }
+
   const thresholds = config?.scanners?.quality?.thresholds;
   const minCommentRatio = thresholds?.minCommentRatio ?? DEFAULT_MIN_COMMENT_RATIO;
 
   const metrics = calculateMetrics(content, language);
 
-  // Warn if comment ratio is below threshold (only for files with enough code)
-  if (metrics.codeLines > 50 && metrics.commentRatio < minCommentRatio) {
+  // Warn if comment ratio is below threshold (only for substantial production files >= 150 LOC)
+  if (metrics.codeLines >= 150 && metrics.commentRatio < minCommentRatio) {
     findings.push(
       createFinding({
         ruleId: 'QUA-METRICS-002',

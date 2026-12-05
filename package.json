@@ -12,6 +12,7 @@
     "dev": "tsx src/bin/deepscan.ts",
     "rules:update": "tsx scripts/update-rules.ts",
     "evaluate": "tsx scripts/evaluate.ts",
+    "benchmark": "tsx scripts/benchmark.ts",
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -29,9 +30,16 @@
     "sast",
     "sca",
     "cve",
+    "devsecops",
+    "secret-detection",
+    "sarif",
+    "tree-sitter",
+    "oom-kill",
+    "github-action",
     "code-quality",
     "vulnerability",
     "deepscan",
+    "semgrep-alternative",
     "sonarqube-alternative"
   ],
   "author": "Mai Đức Tuấn",
@@ -49,9 +57,13 @@
   },
   "files": [
     "dist",
-    "rules",
+    "rules/built-in/default-config.yml",
+    "rules/built-in/security.yml",
+    "rules/built-in/quality.yml",
+    "rules/built-in/operations.yml",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "dependencies": {
     "chalk": "^5.3.0",
@@ -71,9 +83,11 @@
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.10.0",
+    "eslint": "^10.16.0",
     "tsup": "^8.3.5",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^2.1.0"
   }
 }

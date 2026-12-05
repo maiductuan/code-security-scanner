@@ -58,29 +58,60 @@ export function getGitChangedFiles(targetDir: string): Set<string> | null {
 
 /** Dependency manifest files that trigger CVE scanning */
 const DEPENDENCY_FILES = new Set([
-  'package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
-  'requirements.txt', 'Pipfile', 'Pipfile.lock', 'poetry.lock', 'setup.py', 'setup.cfg', 'pyproject.toml',
-  'pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile',
+  'package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock',
+  'requirements.txt', 'Pipfile', 'Pipfile.lock', 'poetry.lock', 'uv.lock', 'setup.py', 'setup.cfg', 'pyproject.toml',
+  'pom.xml', 'build.gradle', 'build.gradle.kts', 'gradle.lockfile', 'libs.versions.toml',
   'go.mod', 'go.sum',
   'Cargo.toml', 'Cargo.lock',
   'Gemfile', 'Gemfile.lock',
   'composer.json', 'composer.lock',
-  'packages.config', 'Directory.Packages.props',
+  'packages.config', 'Directory.Packages.props', 'packages.lock.json',
 ]);
+
+function isDependencyManifest(name: string, ext: string): boolean {
+  return DEPENDENCY_FILES.has(name) || ext === '.csproj';
+}
+
+/** Standalone certificate, private key, and configuration files scanned for hardcoded secrets */
+const SECRET_CONFIG_EXTENSIONS = new Set([
+  '.pem', '.key', '.env', '.conf', '.ini', '.properties',
+]);
+
+function isSecretConfigFile(name: string, ext: string): boolean {
+  const lowerName = name.toLowerCase();
+  if (/\.(?:example|sample|template|dist|bak)$/i.test(lowerName)) {
+    return false;
+  }
+  if (/^\.env(?:\.[a-z0-9_-]+)?$/i.test(lowerName)) {
+    return true;
+  }
+  return SECRET_CONFIG_EXTENSIONS.has(ext);
+}
+
+/** Detect Dockerfile / Docker Compose IaC manifests */
+function getIaCLanguage(name: string): string | null {
+  if (/^(?:dockerfile(?:\.[^/\\]+)?|[^/\\]+\.dockerfile)$/i.test(name)) {
+    return 'dockerfile';
+  }
+  if (/^(?:docker-)?compose(?:\.[^/\\]+)?\.ya?ml$/i.test(name)) {
+    return 'yaml';
+  }
+  return null;
+}
 
 /** Lock files — should be scanned for CVE but NOT for security patterns */
 const LOCK_FILES = new Set([
-  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
-  'Pipfile.lock', 'poetry.lock', 'composer.lock',
-  'Cargo.lock', 'Gemfile.lock', 'gradle.lockfile',
-  'go.sum',
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock',
+  'Pipfile.lock', 'poetry.lock', 'uv.lock', 'composer.lock',
+  'Cargo.lock', 'Gemfile.lock', 'gradle.lockfile', 'libs.versions.toml',
+  'packages.lock.json', 'go.sum',
 ]);
 
 /** Vendor/third-party directory patterns */
-const VENDOR_DIR_PATTERN = /(?:^|[\\/])(?:vendor|third[_-]?party|bower_components|externals?)[\\/]/i;
+const VENDOR_DIR_PATTERN = /(?:^|[\\/])(?:vendor|third[_-]?party|bower_components|externals?|static[\\/]js[\\/]libs|assets[\\/]javascripts[\\/](?:date-picker|plugins))[\\/]/i;
 
 /** Known vendor/bundled files by filename */
-const KNOWN_VENDOR_FILES_PATTERN = /(?:jquery|lodash|underscore|backbone|angular|react\.production|vue\.global|bootstrap|popper|moment(?:\.min)?|d3|select2|sweetalert|highlight|firebug)(?:[\.-][\w.]+)?\.js$/i;
+const KNOWN_VENDOR_FILES_PATTERN = /(?:^(?:jquery|lodash|underscore|backbone|angular|react\.production|vue\.global|bootstrap|popper|moment(?:\.min)?|d3|select2|sweetalert|highlight|firebug|ace|require|lte-ie7|prettify|modernizr)(?:[\.-][\w.]+)?\.js$|^(?:gmock-gtest-all|gtest-all)\.(?:cc|cpp)$)/i;
 
 /** Minified or bundled file patterns */
 const MINIFIED_PATTERN = /\.(?:min|bundle|chunk)\.(?:js|css)$/i;
@@ -146,8 +177,9 @@ export async function discoverFiles(
         return [];
       }
       
-      const language = getLanguageByExtension(ext);
-      if (!language && !DEPENDENCY_FILES.has(name)) {
+      const language = getLanguageByExtension(ext) || (isSecretConfigFile(name, ext) ? 'config' : null);
+      const isDepFile = isDependencyManifest(name, ext);
+      if (!language && !isDepFile) {
         return [];
       }
 
@@ -174,7 +206,7 @@ export async function discoverFiles(
         relativePath: name,
         language: language || 'unknown',
         size: stat.size,
-        isDependencyFile: DEPENDENCY_FILES.has(name),
+        isDependencyFile: isDepFile,
         ...classification,
       }];
     }
@@ -221,8 +253,9 @@ export async function discoverFiles(
     if (SKIP_EXTENSIONS.has(ext)) continue;
 
     // Detect language
-    const language = getLanguageByExtension(ext);
-    if (!language && !DEPENDENCY_FILES.has(name)) continue;
+    const language = getIaCLanguage(name) || getLanguageByExtension(ext) || (isSecretConfigFile(name, ext) ? 'config' : null);
+    const isDepFile = isDependencyManifest(name, ext);
+    if (!language && !isDepFile) continue;
 
     // Filter by configured languages
     if (
@@ -255,7 +288,7 @@ export async function discoverFiles(
       relativePath: relPath,
       language: language || 'unknown',
       size,
-      isDependencyFile: DEPENDENCY_FILES.has(name),
+      isDependencyFile: isDepFile,
       ...classification,
     });
   }

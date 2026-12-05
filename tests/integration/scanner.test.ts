@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
 import { ScanPipeline } from '../../src/core/pipeline.js';
 import { SecurityScanner } from '../../src/scanners/security/index.js';
+import { OperationsScanner } from '../../src/scanners/ops/index.js';
 import { QualityScanner } from '../../src/scanners/quality/index.js';
 import { loadConfig } from '../../src/config/loader.js';
 
@@ -33,6 +34,10 @@ describe('DeepScan Integration Test', () => {
           cve: {
             enabled: false,
             sources: ['osv']
+          },
+          ops: {
+            enabled: true,
+            severity: ['critical', 'high', 'medium', 'low']
           }
         }
       }
@@ -40,6 +45,7 @@ describe('DeepScan Integration Test', () => {
 
     const pipeline = new ScanPipeline(config);
     pipeline.addScanner(new SecurityScanner());
+    pipeline.addScanner(new OperationsScanner());
     pipeline.addScanner(new QualityScanner());
 
     const result = await pipeline.run({

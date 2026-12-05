@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { consola } from 'consola';
 import type { Finding } from '../types/finding.js';
+import { DEEPSCAN_VERSION } from '../version.js';
 
 interface CacheEntry {
   hash: string;
@@ -30,7 +31,7 @@ export class ScanCache {
       ? resolve(customLocation)
       : resolve(targetDir, '.deepscan', 'cache.json');
     this.data = {
-      version: '1.2.0',
+      version: DEEPSCAN_VERSION,
       rulesHash: this.rulesHash,
       entries: {},
     };

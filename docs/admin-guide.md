@@ -9,25 +9,22 @@ This guide is intended for administrators managing rule deployments, system-wide
 DeepScan uses a flexible, YAML-based rule architecture. Rules can be either **built-in** or **custom**.
 
 ### 1. Built-in Rules
-Built-in rules are stored under the `rules/built-in/` directory, grouped by language (e.g. `semgrep-javascript.yml`, `semgrep-python.yml`).
+Built-in rules are authored directly for DeepScan and stored under the `rules/built-in/` directory:
+- `rules/built-in/security.yml` — Security rules (injection, XSS, secrets, auth, crypto, file-ops, API security)
+- `rules/built-in/operations.yml` — Operational & OOM-kill reliability rules (unbounded queries, buffering, timeouts, leaks, N+1, blocking I/O, ReDoS)
+- `rules/built-in/quality.yml` — Code quality rules
 
-#### Updating Built-in Rules
-To update the built-in ruleset to the latest version of the official Semgrep rules repository:
+#### Validating Built-in Rules
+After editing or adding rules under `rules/built-in/`:
 1. Open a terminal in the root of the project source code.
-2. Run the update command:
+2. Run the rule validator:
    ```bash
    npm run rules:update
    ```
-This command automatically:
-- Downloads the latest ZIP file of the Semgrep rules repository (`develop` branch).
-- Unpacks it using OS-native tools (`Expand-Archive` on Windows, `unzip` on macOS/Linux).
-- Automatically parses and filters the rules, mapping severities, CWEs, and OWASP categories.
-- Groups and writes them to language-specific files (e.g. `rules/built-in/semgrep-typescript.yml`).
-- Deduplicates rule IDs inside each language.
-- Cleans up all temporary files.
-
-> [!NOTE]
-> Updating built-in rules requires a network connection to `github.com`.
+This command validates:
+- Schema compliance against `RuleFileSchema` (`security.yml`, `quality.yml`, `operations.yml`).
+- Unique rule IDs across all built-in rule files.
+- Valid regular expression compilation and standardized security severity levels (`critical`, `high`, `medium`, `low`).
 
 ---
 
@@ -54,6 +51,9 @@ scanners:
     enabled: true
     sources: [osv]
     failOnSeverity: high # Fail CI if CVE severity is high or higher
+  ops:
+    enabled: true
+    severity: [critical, high, medium, low]
 
 rules:
   # Enforce only security rules or exclude specific rules
@@ -88,9 +88,10 @@ DeepScan CLI provides specific optimization flags to customize scans, select sca
 
 ### 1. Engine Subset Selection
 
-By default, DeepScan executes **all** scanner engines (SAST Security, Code Quality, and CVE/SCA). If your pipeline only cares about a specific check, use the subset flags:
+By default, DeepScan executes **security** and **ops** engines (and can include **quality** and **cve**). If your pipeline only cares about a specific check, use the subset flags:
 
 - `--security`: Run **only** the static application security testing (SAST) and secrets scan engines.
+- `--ops`: Run **only** the operational & OOM-kill reliability scanner.
 - `--quality`: Run **only** the code metrics, complexity, and duplicate code analyzer engines.
 - `--cve`: Run **only** the dependency manifest parser and Google OSV vulnerability database search engines.
 

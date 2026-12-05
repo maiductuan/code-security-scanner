@@ -251,6 +251,96 @@ const EXPECTED_VULNERABILITIES: ExpectedVulnerability[] = [
     line: 4,
     category: "cve",
     description: "Vulnerable laravel/framework dependency version"
+  },
+
+  // ─── Operational & OOM-Kill Reliability ───────────────────────────────────
+  {
+    id: "node-ops-unbounded-query",
+    language: "javascript",
+    file: "node-backend/controllers/orderController.js",
+    line: 6,
+    category: "oom-memory",
+    description: "Unbounded Prisma findMany() query without pagination"
+  },
+  {
+    id: "node-ops-unbounded-limit",
+    language: "javascript",
+    file: "node-backend/controllers/orderController.js",
+    line: 13,
+    category: "oom-memory",
+    description: "Unbounded client-controlled pagination limit"
+  },
+  {
+    id: "node-ops-n-plus-one",
+    language: "javascript",
+    file: "node-backend/controllers/orderController.js",
+    line: 21,
+    category: "ops-performance",
+    description: "N+1 database query inside loop"
+  },
+  {
+    id: "node-ops-blocking-sync-io",
+    language: "javascript",
+    file: "node-backend/controllers/orderController.js",
+    line: 29,
+    category: "ops-performance",
+    description: "Blocking fs.readFileSync inside async route handler"
+  },
+  {
+    id: "py-ops-unbounded-select",
+    language: "python",
+    file: "python-app/ops_views.py",
+    line: 11,
+    category: "oom-memory",
+    description: "Unbounded SQL SELECT without LIMIT"
+  },
+  {
+    id: "py-ops-missing-timeout",
+    language: "python",
+    file: "python-app/ops_views.py",
+    line: 18,
+    category: "timeout-resilience",
+    description: "Outbound requests.get() without timeout"
+  },
+  {
+    id: "php-ops-eloquent-all",
+    language: "php",
+    file: "php-app/app/Http/Controllers/OrderController.php",
+    line: 11,
+    category: "oom-memory",
+    description: "Unbounded Laravel Order::all() query without pagination"
+  },
+  {
+    id: "go-ops-missing-timeout",
+    language: "go",
+    file: "go-service/ops.go",
+    line: 10,
+    category: "timeout-resilience",
+    description: "Go http.Client initialized without Timeout"
+  },
+  {
+    id: "go-ops-unclosed-response",
+    language: "go",
+    file: "go-service/ops.go",
+    line: 12,
+    category: "resource-leaks",
+    description: "HTTP response body not closed with defer resp.Body.Close()"
+  },
+  {
+    id: "go-ops-unbounded-readall",
+    language: "go",
+    file: "go-service/ops.go",
+    line: 18,
+    category: "oom-memory",
+    description: "Unbounded io.ReadAll(resp.Body) without LimitReader"
+  },
+  {
+    id: "java-ops-findall",
+    language: "java",
+    file: "java-app/OrderController.java",
+    line: 10,
+    category: "oom-memory",
+    description: "Unbounded Spring Data repository.findAll() without Pageable"
   }
 ];
 

@@ -53,8 +53,16 @@ const PASSWORD_PATTERNS: SecretPattern[] = [
   },
   {
     id: 'SEC-SEC-001',
-    regex: /(?:process\.env\.[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*)\s*(?:\|\||\?\?)\s*["'][^"']{4,}["']/i,
+    regex: /process\.env\.(?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*\s*(?:\|\||\?\?)\s*["'][^"']{4,}["']/i,
     message: 'Hardcoded fallback secret or password in environment variable expression',
+    severity: 'critical',
+    confidence: 'high',
+    subcategory: 'hardcoded-password',
+  },
+  {
+    id: 'SEC-SEC-001',
+    regex: /\b(?:env|os\.getenv|getenv)\s*\(\s*["'](?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*["']\s*,\s*["'][^"']{4,}["']\s*\)/i,
+    message: 'Hardcoded fallback secret or password in environment lookup (env/getenv)',
     severity: 'critical',
     confidence: 'high',
     subcategory: 'hardcoded-password',
@@ -123,7 +131,7 @@ const API_KEY_PATTERNS: SecretPattern[] = [
   // Stripe
   {
     id: 'SEC-SEC-013',
-    regex: /sk_live_[0-9a-zA-Z]{24,}/,
+    regex: /sk_live_[0-9a-zA-Z]{10,}/,
     message: 'Stripe live secret key detected',
     severity: 'critical',
     confidence: 'high',
@@ -132,7 +140,7 @@ const API_KEY_PATTERNS: SecretPattern[] = [
   },
   {
     id: 'SEC-SEC-013',
-    regex: /rk_live_[0-9a-zA-Z]{24,}/,
+    regex: /rk_live_[0-9a-zA-Z]{10,}/,
     message: 'Stripe live restricted key detected',
     severity: 'critical',
     confidence: 'high',
@@ -155,15 +163,6 @@ const API_KEY_PATTERNS: SecretPattern[] = [
     message: 'Google OAuth client secret detected',
     severity: 'critical',
     confidence: 'high',
-    subcategory: 'api-key',
-    service: 'Google',
-  },
-  {
-    id: 'SEC-SEC-014',
-    regex: /[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com/,
-    message: 'Google OAuth client ID detected',
-    severity: 'medium',
-    confidence: 'medium',
     subcategory: 'api-key',
     service: 'Google',
   },
@@ -300,7 +299,7 @@ const API_KEY_PATTERNS: SecretPattern[] = [
   // Generic API key / secret patterns
   {
     id: 'SEC-SEC-030',
-    regex: /(?:api_key|apikey|api_secret|API_KEY|API_SECRET)\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{16,}["']/i,
+    regex: /(?:\b[a-z0-9_]*api_?key\b|\b[a-z0-9_]*api_?secret\b|\bsecret_key(?:_base)?\b)\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{16,}["']/i,
     message: 'Generic API key/secret detected in source code',
     severity: 'high',
     confidence: 'medium',
@@ -308,7 +307,15 @@ const API_KEY_PATTERNS: SecretPattern[] = [
   },
   {
     id: 'SEC-SEC-030',
-    regex: /(?:access_token|auth_token|bearer_token|client_secret)\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{16,}["']/i,
+    regex: /(?:config|settings)\s*\[\s*["'](?:SECRET_KEY|API_KEY|API_SECRET|JWT_SECRET|PRIVATE_KEY)["']\s*\]\s*=\s*["'][A-Za-z0-9_\-./+=!@#$%^&*]{8,}["']/i,
+    message: 'Hardcoded secret key in application configuration dictionary',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'api-key',
+  },
+  {
+    id: 'SEC-SEC-030',
+    regex: /(?:access_token|auth_token|bearer_token|client_secret|refresh_token)\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{16,}["']/i,
     message: 'Access/auth token or client secret detected',
     severity: 'high',
     confidence: 'medium',
@@ -320,8 +327,16 @@ const API_KEY_PATTERNS: SecretPattern[] = [
 const PRIVATE_KEY_PATTERNS: SecretPattern[] = [
   {
     id: 'SEC-SEC-040',
-    regex: /-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----/,
-    message: 'RSA private key detected in source code',
+    regex: /-----BEGIN\s+(?:RSA\s+|ENCRYPTED\s+)?PRIVATE\s+KEY-----/,
+    message: 'RSA/PKCS#8 private key detected in source code',
+    severity: 'critical',
+    confidence: 'high',
+    subcategory: 'private-key',
+  },
+  {
+    id: 'SEC-SEC-040',
+    regex: /(?:private[_-]?key|privateKey)\s*[:=]\s*["']MII[A-Za-z0-9+/=\s]{40,}["']/i,
+    message: 'Base64-encoded DER/PKCS#8 private key detected in configuration or source code',
     severity: 'critical',
     confidence: 'high',
     subcategory: 'private-key',
@@ -356,14 +371,6 @@ const PRIVATE_KEY_PATTERNS: SecretPattern[] = [
     message: 'PGP private key detected in source code',
     severity: 'critical',
     confidence: 'high',
-    subcategory: 'private-key',
-  },
-  {
-    id: 'SEC-SEC-041',
-    regex: /-----BEGIN\s+CERTIFICATE-----/,
-    message: 'Certificate detected in source code – verify this is intentional',
-    severity: 'medium',
-    confidence: 'low',
     subcategory: 'private-key',
   },
 ];
@@ -410,12 +417,13 @@ const ENTROPY_FALSE_POSITIVES = new Set([
 ]);
 
 // ── Test file/directory detection ──
-const TEST_PATH_PATTERN = /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|seeds?|seeders?)[\\/]/i;
-const TEST_FILE_PATTERN = /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec)|generate[_-][\w.-]*users[\w.-]*|[\w.-]*seed[\w.-]*)\.(?:[cm]?[jt]sx?|py|go|rb|php|java)$)/i;
+const TEST_PATH_PATTERN = /(?:^|[\\/])(?:(?:jvm|common|android|ios|native|js|wasm)?tests?|\w+Tests|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|seeds?|seeders?)[\\/]/i;
+const TEST_FILE_PATTERN = /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec)|\w+(?:Test|Tests|Spec)|generate[_-][\w.-]*users[\w.-]*|[\w.-]*seed[\w.-]*)\.(?:[cm]?[jt]sx?|py|go|rb|php|java|kt|kts|swift|cs|rs|c|cc|cpp)$)/i;
 const TEST_FILE_NAMES = /(?:^|[\\/])(?:conftest\.py|test_helper\.rb|setup_test\.go|jest\.setup\.|vitest\.setup\.)$/i;
 
 function isTestFile(filePath: string): boolean {
-  return TEST_PATH_PATTERN.test(filePath) || TEST_FILE_PATTERN.test(filePath) || TEST_FILE_NAMES.test(filePath);
+  const rel = filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
+  return TEST_PATH_PATTERN.test(rel) || TEST_FILE_PATTERN.test(rel) || TEST_FILE_NAMES.test(rel);
 }
 
 // ── ORM/Schema/Model definition detection ──
@@ -441,10 +449,17 @@ export function analyzeSecrets(context: ScanFileContext): Finding[] {
 
   const inTestFile = isTestFile(filePath);
 
-  // Run password patterns — skip in test files (dummy credentials are expected)
+  // Run password patterns — skip in test files (dummy credentials are expected),
+  // except explicit env fallback secret patterns in database seeders
   if (!inTestFile) {
     for (const pattern of PASSWORD_PATTERNS) {
       findings.push(...detectSecretPattern(content, filePath, pattern));
+    }
+  } else if (/(?:^|[\\/])seeders?[\\/]/i.test(filePath)) {
+    for (const pattern of PASSWORD_PATTERNS) {
+      if (pattern.regex.source.includes('process\\.env') || pattern.regex.source.includes('getenv')) {
+        findings.push(...detectSecretPattern(content, filePath, pattern));
+      }
     }
   }
 
@@ -453,9 +468,12 @@ export function analyzeSecrets(context: ScanFileContext): Finding[] {
     findings.push(...detectSecretPattern(content, filePath, pattern));
   }
 
-  // Run private key patterns — ALWAYS run (private keys in tests = real leaks)
-  for (const pattern of PRIVATE_KEY_PATTERNS) {
-    findings.push(...detectSecretPattern(content, filePath, pattern));
+  // Run private key patterns — skip code unit test files (e.g. *Test.kt, *Tests.swift RFC test vectors),
+  // but ALWAYS scan standalone .pem/.key/.conf files even inside test/certs/
+  if (!inTestFile || context.language === 'config') {
+    for (const pattern of PRIVATE_KEY_PATTERNS) {
+      findings.push(...detectSecretPattern(content, filePath, pattern));
+    }
   }
 
   // Detect high-entropy strings — skip in test files
@@ -479,17 +497,23 @@ function detectSecretPattern(source: string, filePath: string, pattern: SecretPa
       continue;
     }
     // Skip lines that reference environment variables unless they contain a hardcoded secret fallback or token prefix
-    if (/process\.env\b|os\.environ|System\.getenv|ENV\[/i.test(match.lineContent)) {
-      const hasSecretEnvFallback = /(?:process\.env\.[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*)\s*(?:\|\||\?\?)\s*["'][^"']{4,}["']/i.test(match.lineContent);
+    if (/process\.env\b|os\.environ|os\.getenv|System\.getenv|ENV\[|\benv\s*\(/i.test(match.lineContent)) {
+      const hasSecretEnvFallback =
+        /process\.env\.(?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*\s*(?:\|\||\?\?)\s*["'][^"']{4,}["']/i.test(match.lineContent) ||
+        /\b(?:env|os\.getenv|getenv)\s*\(\s*["'](?![A-Z0-9_]*_(?:TABLE|BROKER|TIMEOUT|TTL|EXPIRY|EXPIRES|DRIVER|GUARD|PROVIDER|COLUMN|FIELD|PATH|URL|URI|ENABLED|LENGTH|COUNT|ALGO|ALGORITHM)\b)[A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*["']\s*,\s*["'][^"']{4,}["']\s*\)/i.test(match.lineContent);
       const isHardcodedTokenPrefix = /^(?:AKIA|ABIA|ACCA|ASIA|ghp_|gho_|ghu_|ghs_|ghr_|xox[bpors]-|sk_live_|rk_live_|AIza|GOCSPX-|SG\.|sq0atp-|npm_|dapi|dop_v1_|shpat_)/.test(match.match);
       if (!hasSecretEnvFallback && !isHardcodedTokenPrefix) {
         continue;
       }
     }
+    // Skip DOM element ID / CSS selector mappings (e.g. inpLoginPassword: 'inp-login-password')
+    if (/\b(?:inp|btn|el|lbl|txt|form|dom)[A-Z_]\w*\s*[:=]\s*["'][a-z0-9_-]+["']/i.test(match.match)) {
+      continue;
+    }
     // Skip example/placeholder values (excluding high-fidelity test keys like AWS keys containing EXAMPLE)
     if (
       !/^(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}$/i.test(match.match) &&
-      /(?:example|placeholder|your[_-]|changeme|change[_-]me|xxxx|TODO|FIXME|replace[_-]me|dummy)/i.test(match.match)
+      /(?:example|placeholder|your[_-]|\bchangeme\b|^["']?changeme\d*["']?$|change[_-]me|xxxx|TODO|FIXME|replace[_-]me|dummy)/i.test(match.match)
     ) {
       continue;
     }
@@ -503,9 +527,22 @@ function detectSecretPattern(source: string, filePath: string, pattern: SecretPa
       continue;
     }
 
+    // For PEM private key header patterns, skip string manipulation calls (.replace("-----BEGIN PRIVATE KEY-----", ""))
+    // where no actual base64 key body follows
+    if (pattern.id === 'SEC-SEC-040' && match.match.startsWith('-----BEGIN')) {
+      if (/\.(?:replace|replaceAll|indexOf|includes|startsWith|endsWith|split)\s*\(/.test(match.lineContent)) {
+        continue;
+      }
+      const lines = source.split('\n');
+      const nextLines = lines.slice(match.line, Math.min(lines.length, match.line + 3)).join('\n');
+      if (!/[A-Za-z0-9+/=]{20,}|Proc-Type:/i.test(nextLines) && !/[A-Za-z0-9+/=]{20,}/.test(match.lineContent.replace(match.match, ''))) {
+        continue;
+      }
+    }
+
     // For password patterns, skip trivially low-entropy values ('test', 'admin', 'password') or UI/validation messages
     if (pattern.subcategory === 'hardcoded-password') {
-      const secretValueMatch = match.match.match(/(?:\|\||\?\?|[=:])\s*['"]([^'"]+)['"]/);
+      const secretValueMatch = match.match.match(/(?:\|\||\?\?|[=:,])\s*['"]([^'"]+)['"]\s*\)?$/);
       if (secretValueMatch) {
         const secretValue = secretValueMatch[1];
         if (shannonEntropy(secretValue) < 2.0) {

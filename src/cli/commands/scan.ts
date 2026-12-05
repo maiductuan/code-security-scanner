@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 import { consola } from 'consola';
 import { loadConfig } from '../../config/loader.js';
 import { ScanPipeline, generateFingerprint } from '../../core/pipeline.js';
+import { applyBaseline, loadBaseline, saveBaseline } from '../../core/baseline.js';
 import { SecurityScanner } from '../../scanners/security/index.js';
+import { OperationsScanner } from '../../scanners/ops/index.js';
 import { QualityScanner } from '../../scanners/quality/index.js';
 import { CVEScanner } from '../../scanners/cve/index.js';
 import { getReporter } from '../../reporters/index.js';
@@ -17,16 +19,17 @@ export function createScanCommand(): Command {
   const scan = new Command('scan');
 
   scan
-    .description('Scan source code for security vulnerabilities and quality issues')
+    .description('Scan source code for security and operational reliability issues (optional: quality, cve)')
     .argument('[path]', 'Path to scan (default: current directory)', '.')
     .allowExcessArguments(true)
-    .option('-s, --scanners <scanners>', 'Scanner engines to use (comma-separated: security,quality,cve) [default: security]')
+    .option('-s, --scanners <scanners>', 'Scanner engines to use (comma-separated: security,ops,quality,cve) [default: security,ops]')
     .option('--security', 'Run security scanner only')
+    .option('--ops', 'Run operational & OOM reliability scanner only')
     .option('--quality', 'Run quality scanner only')
     .option('--cve', 'Run CVE/dependency scanner only')
     .option('-f, --format <format>', 'Output format: json, csv, html, sarif, console', 'console')
     .option('-o, --output <file>', 'Output file path')
-    .option('--severity <levels>', 'Filter by severity (comma-separated: critical,error,warning,info)')
+    .option('--severity <levels>', 'Filter by severity (comma-separated: critical,high,medium,low)')
     .option('--include <patterns>', 'Include file patterns (comma-separated)')
     .option('--exclude <patterns>', 'Exclude file patterns (comma-separated)')
     .option('--deep', 'Enable deep analysis (taint tracking, semantic analysis)')
@@ -41,10 +44,13 @@ export function createScanCommand(): Command {
     .option('--no-cache', 'Disable local result caching')
     .option('--cache-dir <dir>', 'Path to cache directory')
     .option('--fail-on <severities>', 'Fail scan (exit code 1) on matching severities (comma-separated: critical,high,medium,low)')
+    .option('--baseline <file>', 'Ignore existing findings present in baseline JSON or prior scan report')
+    .option('--save-baseline <file>', 'Save current finding fingerprints to a baseline JSON file')
+    .option('-q, --quiet', 'Suppress progress output')
     .option('-w, --watch', 'Watch files and automatically re-scan on change')
     .action(async (targetPath: string, options: Record<string, string | boolean | undefined>, command: Command) => {
       try {
-        const validScanners = new Set(['security', 'quality', 'cve']);
+        const validScanners = new Set(['security', 'ops', 'quality', 'cve']);
         const extraArgs = (command?.args ?? []).slice(1);
         let resolvedTargetPath = targetPath;
         const extraScannerArgs: string[] = [];
@@ -64,10 +70,11 @@ export function createScanCommand(): Command {
         // Build CLI overrides from options
         const cliOverrides: Record<string, unknown> = {};
 
-        const hasExplicitFlag = options.security || options.quality || options.cve;
+        const hasExplicitFlag = options.security || options.ops || options.quality || options.cve;
         if (hasExplicitFlag) {
           cliOverrides.scanners = {
             security: { enabled: !!options.security },
+            ops: { enabled: !!options.ops },
             quality: { enabled: !!options.quality },
             cve: { enabled: !!options.cve },
           };
@@ -77,6 +84,7 @@ export function createScanCommand(): Command {
           if (rawScanners.includes('System.Object[]')) {
             cliOverrides.scanners = {
               security: { enabled: true },
+              ops: { enabled: true },
               quality: { enabled: true },
               cve: { enabled: true },
             };
@@ -87,10 +95,11 @@ export function createScanCommand(): Command {
             ];
             const hasValidScanner = scannerList.some(s => validScanners.has(s));
             if (!hasValidScanner) {
-              consola.warn(`No valid scanner found in "${rawScanners}". Falling back to default (security).`);
+              consola.warn(`No valid scanner found in "${rawScanners}". Falling back to default (security,ops).`);
             } else {
               cliOverrides.scanners = {
                 security: { enabled: scannerList.includes('security') },
+                ops: { enabled: scannerList.includes('ops') },
                 quality: { enabled: scannerList.includes('quality') },
                 cve: { enabled: scannerList.includes('cve') },
               };
@@ -105,8 +114,11 @@ export function createScanCommand(): Command {
         if (options.severity) {
           const severities = (options.severity as string).split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
           if (!cliOverrides.scanners) cliOverrides.scanners = {};
-          const existingSec = ((cliOverrides.scanners as Record<string, unknown>).security as Record<string, unknown>) || {};
-          (cliOverrides.scanners as Record<string, unknown>).security = { ...existingSec, severity: severities };
+          const scannersOverride = cliOverrides.scanners as Record<string, unknown>;
+          const existingSec = (scannersOverride.security as Record<string, unknown>) || {};
+          const existingOps = (scannersOverride.ops as Record<string, unknown>) || {};
+          scannersOverride.security = { ...existingSec, severity: severities };
+          scannersOverride.ops = { ...existingOps, severity: severities };
         }
 
         if (options.include) {
@@ -163,6 +175,9 @@ export function createScanCommand(): Command {
           if (config.scanners.security.enabled) {
             pipeline.addScanner(new SecurityScanner());
           }
+          if (config.scanners.ops?.enabled) {
+            pipeline.addScanner(new OperationsScanner());
+          }
           if (config.scanners.quality.enabled) {
             pipeline.addScanner(new QualityScanner());
           }
@@ -170,12 +185,14 @@ export function createScanCommand(): Command {
             pipeline.addScanner(new CVEScanner());
           }
 
+          const isQuiet = Boolean(options.quiet || command.parent?.opts()?.quiet);
+
           // Run scan with progress
-          const result = await pipeline.run({
+          const rawResult = await pipeline.run({
             config,
             targetPath: absolutePath,
             onProgress: (current, total, file) => {
-              if (!options.quiet && !options.watch) {
+              if (!isQuiet && !options.watch) {
                 const pct = Math.round((current / total) * 100);
                 const fileDisplay = file.length > 50 ? '...' + file.slice(-47) : file;
                 process.stderr.write(`\r  Scanning... ${pct}% (${current}/${total}) ${fileDisplay.padEnd(50)}`);
@@ -184,8 +201,25 @@ export function createScanCommand(): Command {
           });
 
           // Clear progress line
-          if (!options.quiet && !options.watch) {
+          if (!isQuiet && !options.watch) {
             process.stderr.write('\r' + ' '.repeat(120) + '\r');
+          }
+
+          if (options.saveBaseline) {
+            const baselineOut = resolve(options.saveBaseline as string);
+            saveBaseline(baselineOut, rawResult.findings);
+            consola.success(`Saved baseline with ${rawResult.findings.length} finding(s) to: ${baselineOut}`);
+          }
+
+          let result = rawResult;
+          if (options.baseline) {
+            const baselinePath = resolve(options.baseline as string);
+            const baselineSet = loadBaseline(baselinePath);
+            const applied = applyBaseline(rawResult, baselineSet);
+            result = applied.result;
+            if (applied.suppressedCount > 0) {
+              consola.info(`Baseline suppressed ${applied.suppressedCount} existing finding(s); ${result.summary.totalFindings} new finding(s) remain.`);
+            }
           }
 
           // Generate report

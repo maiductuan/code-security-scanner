@@ -6,7 +6,7 @@ const LANGUAGES: LanguageConfig[] = [
   {
     id: 'javascript',
     name: 'JavaScript',
-    extensions: ['.js', '.jsx', '.mjs', '.cjs'],
+    extensions: ['.js', '.jsx', '.mjs', '.cjs', '.ejs'],
     treeSitterLanguage: 'javascript',
     taintSources: [
       { pattern: 'req.body', type: 'user_input', description: 'Express request body' },
@@ -131,14 +131,16 @@ const LANGUAGES: LanguageConfig[] = [
     ],
     taintSinks: [
       { pattern: 'Runtime.exec($TAINTED)', type: 'command_injection', description: 'Runtime exec' },
-      { pattern: 'Statement.execute($TAINTED)', type: 'sql_injection', description: 'SQL statement' },
-      { pattern: 'Statement.executeQuery($TAINTED)', type: 'sql_injection', description: 'SQL query' },
+      { pattern: 'ProcessBuilder($TAINTED)', type: 'command_injection', description: 'ProcessBuilder command' },
+      { pattern: '.execute($TAINTED)', type: 'sql_injection', description: 'SQL statement' },
+      { pattern: '.executeQuery($TAINTED)', type: 'sql_injection', description: 'SQL query' },
+      { pattern: '.executeUpdate($TAINTED)', type: 'sql_injection', description: 'SQL update' },
+      { pattern: '.prepareStatement($TAINTED)', type: 'sql_injection', description: 'PreparedStatement with dynamic SQL' },
       { pattern: 'new File($TAINTED)', type: 'path_traversal', description: 'File path' },
-      { pattern: 'ObjectInputStream.readObject', type: 'deserialization', description: 'Deserialization' },
+      { pattern: '.readObject(', type: 'deserialization', description: 'Java ObjectInputStream deserialization' },
     ],
     sanitizers: [
-      { pattern: 'PreparedStatement', cleanses: ['sql_injection'], description: 'Prepared statements' },
-      { pattern: 'Integer.parseInt($X)', cleanses: ['sql_injection'], description: 'Integer parsing' },
+      { pattern: 'Integer.parseInt($X)', cleanses: ['sql_injection', 'command_injection', 'xss', 'path_traversal'], description: 'Integer parsing' },
       { pattern: 'ESAPI.encoder().encodeForHTML($X)', cleanses: ['xss'], description: 'ESAPI encoding' },
     ],
     namingConventions: {
@@ -160,16 +162,22 @@ const LANGUAGES: LanguageConfig[] = [
       { pattern: 'r.FormValue', type: 'user_input', description: 'Form value' },
       { pattern: 'r.Body', type: 'user_input', description: 'Request body' },
       { pattern: 'r.Header.Get', type: 'user_input', description: 'HTTP header' },
+      { pattern: 'chi.URLParam', type: 'user_input', description: 'Chi route param' },
+      { pattern: 'common.GetUserInput', type: 'user_input', description: 'Request user input helper' },
       { pattern: 'os.Args', type: 'user_input', description: 'CLI arguments' },
       { pattern: 'os.Getenv', type: 'environment', description: 'Environment variable' },
     ],
     taintSinks: [
       { pattern: 'exec.Command($TAINTED)', type: 'command_injection', description: 'OS command' },
+      { pattern: 'exec.CommandContext($TAINTED)', type: 'command_injection', description: 'OS command with context' },
       { pattern: 'db.Query($TAINTED)', type: 'sql_injection', description: 'SQL query' },
       { pattern: 'db.Exec($TAINTED)', type: 'sql_injection', description: 'SQL exec' },
       { pattern: 'fmt.Fprintf(w, $TAINTED)', type: 'xss', description: 'HTTP response write' },
+      { pattern: 'fmt.Fprint(w, $TAINTED)', type: 'xss', description: 'HTTP response write' },
       { pattern: 'template.HTML($TAINTED)', type: 'xss', description: 'Unescaped HTML' },
       { pattern: 'os.Open($TAINTED)', type: 'path_traversal', description: 'File open' },
+      { pattern: 'os.ReadFile($TAINTED)', type: 'path_traversal', description: 'File read' },
+      { pattern: 'ioutil.ReadFile($TAINTED)', type: 'path_traversal', description: 'File read' },
     ],
     sanitizers: [
       { pattern: 'template.HTMLEscapeString($X)', cleanses: ['xss'], description: 'HTML escaping' },
@@ -283,15 +291,22 @@ const LANGUAGES: LanguageConfig[] = [
     taintSinks: [
       { pattern: 'eval($TAINTED)', type: 'code_injection', description: 'eval()' },
       { pattern: 'exec($TAINTED)', type: 'command_injection', description: 'exec()' },
+      { pattern: 'shell_exec($TAINTED)', type: 'command_injection', description: 'shell_exec()' },
       { pattern: 'system($TAINTED)', type: 'command_injection', description: 'system()' },
+      { pattern: 'passthru($TAINTED)', type: 'command_injection', description: 'passthru()' },
       { pattern: 'mysql_query($TAINTED)', type: 'sql_injection', description: 'MySQL query' },
+      { pattern: 'mysqli_query($TAINTED)', type: 'sql_injection', description: 'MySQLi query' },
       { pattern: 'echo $TAINTED', type: 'xss', description: 'Echo output' },
       { pattern: 'include($TAINTED)', type: 'file_inclusion', description: 'File inclusion' },
+      { pattern: 'file_get_contents($TAINTED)', type: 'path_traversal', description: 'File read' },
+      { pattern: 'unserialize($TAINTED)', type: 'deserialization', description: 'PHP unserialize' },
     ],
     sanitizers: [
       { pattern: 'htmlspecialchars($X)', cleanses: ['xss'], description: 'HTML encoding' },
       { pattern: 'mysqli_real_escape_string($X)', cleanses: ['sql_injection'], description: 'SQL escaping' },
-      { pattern: 'intval($X)', cleanses: ['sql_injection'], description: 'Integer conversion' },
+      { pattern: 'intval($X)', cleanses: ['sql_injection', 'command_injection', 'xss', 'path_traversal', 'code_injection'], description: 'Integer conversion' },
+      { pattern: 'escapeshellarg($X)', cleanses: ['command_injection'], description: 'Shell arg escaping' },
+      { pattern: 'escapeshellcmd($X)', cleanses: ['command_injection'], description: 'Shell cmd escaping' },
     ],
     namingConventions: {
       variables: 'camelCase',
@@ -305,7 +320,7 @@ const LANGUAGES: LanguageConfig[] = [
   {
     id: 'ruby',
     name: 'Ruby',
-    extensions: ['.rb', '.rake'],
+    extensions: ['.rb', '.rake', '.erb'],
     treeSitterLanguage: 'ruby',
     taintSources: [
       { pattern: 'params', type: 'user_input', description: 'Rails parameters' },
@@ -318,8 +333,11 @@ const LANGUAGES: LanguageConfig[] = [
       { pattern: 'system($TAINTED)', type: 'command_injection', description: 'system()' },
       { pattern: 'exec($TAINTED)', type: 'command_injection', description: 'exec()' },
       { pattern: '.where($TAINTED)', type: 'sql_injection', description: 'ActiveRecord where' },
+      { pattern: 'find_by_sql($TAINTED)', type: 'sql_injection', description: 'ActiveRecord find_by_sql' },
       { pattern: 'raw($TAINTED)', type: 'xss', description: 'Raw HTML output' },
       { pattern: 'Marshal.load($TAINTED)', type: 'deserialization', description: 'Marshal deserialization' },
+      { pattern: 'YAML.load($TAINTED)', type: 'deserialization', description: 'YAML deserialization' },
+      { pattern: 'send_file($TAINTED)', type: 'path_traversal', description: 'Rails send_file' },
     ],
     sanitizers: [
       { pattern: 'sanitize($X)', cleanses: ['xss'], description: 'Rails sanitize' },

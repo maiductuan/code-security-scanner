@@ -1,0 +1,215 @@
+name: 'DeepScan SAST, Secrets, CVE & OOM Scanner'
+author: 'Mai Đức Tuấn'
+description: 'Open-source SAST, secrets, CVE & OOM-kill/operations scanner for 13 languages with SARIF for GitHub Code Scanning'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  path:
+    description: 'Path to scan relative to the repository root'
+    required: false
+    default: '.'
+  scanners:
+    description: 'Comma-separated scanner engines to run (security, ops, quality, cve)'
+    required: false
+    default: 'security,ops'
+  severity:
+    description: 'Comma-separated severities to report (critical, high, medium, low)'
+    required: false
+    default: 'critical,high,medium,low'
+  fail-on:
+    description: 'Comma-separated severities that fail the workflow (use "none" to never fail on findings)'
+    required: false
+    default: 'critical,high'
+  format:
+    description: 'Output report format (sarif, json, html, csv, console)'
+    required: false
+    default: 'sarif'
+  output:
+    description: 'Output file path for the generated report'
+    required: false
+    default: 'deepscan-results.sarif'
+  upload-sarif:
+    description: 'Upload SARIF report to GitHub Code Scanning (Security tab)'
+    required: false
+    default: 'true'
+  sarif-category:
+    description: 'Category identifier for uploaded SARIF results'
+    required: false
+    default: 'deepscan'
+  deep:
+    description: 'Enable deep taint tracking and semantic analysis'
+    required: false
+    default: 'false'
+  incremental:
+    description: 'Only scan files changed in git'
+    required: false
+    default: 'false'
+  config:
+    description: 'Optional path to a .deepscan.yml configuration file'
+    required: false
+    default: ''
+  rules:
+    description: 'Optional path to a custom rules directory or YAML file'
+    required: false
+    default: ''
+  exclude:
+    description: 'Optional comma-separated glob patterns to exclude'
+    required: false
+    default: ''
+  baseline:
+    description: 'Optional baseline JSON file path to ignore existing findings'
+    required: false
+    default: ''
+  node-version:
+    description: 'Node.js version to use for running DeepScan'
+    required: false
+    default: '20'
+
+outputs:
+  report-path:
+    description: 'Path to the generated DeepScan report file'
+    value: ${{ steps.scan.outputs.report-path }}
+  exit-code:
+    description: 'Exit code returned by the DeepScan CLI'
+    value: ${{ steps.scan.outputs.exit-code }}
+  findings-count:
+    description: 'Total number of findings detected'
+    value: ${{ steps.scan.outputs.findings-count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install & Build DeepScan
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        if [ ! -d "$ACTION_PATH/node_modules" ]; then
+          npm --prefix "$ACTION_PATH" ci --no-audit --no-fund
+        fi
+        if [ ! -f "$ACTION_PATH/dist/bin/deepscan.js" ]; then
+          npm --prefix "$ACTION_PATH" run build
+        fi
+
+    - name: Run DeepScan
+      id: scan
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_SCANNERS: ${{ inputs.scanners }}
+        INPUT_SEVERITY: ${{ inputs.severity }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_DEEP: ${{ inputs.deep }}
+        INPUT_INCREMENTAL: ${{ inputs.incremental }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_RULES: ${{ inputs.rules }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+      run: |
+        ARGS=(
+          scan "$INPUT_PATH"
+          --scanners "$INPUT_SCANNERS"
+          --severity "$INPUT_SEVERITY"
+          --format "$INPUT_FORMAT"
+          --no-cache
+        )
+
+        if [ -n "$INPUT_OUTPUT" ]; then
+          ARGS+=(--output "$INPUT_OUTPUT")
+        fi
+        if [ -n "$INPUT_FAIL_ON" ] && [ "$INPUT_FAIL_ON" != "none" ]; then
+          ARGS+=(--fail-on "$INPUT_FAIL_ON")
+        fi
+        if [ "$INPUT_DEEP" = "true" ]; then
+          ARGS+=(--deep)
+        fi
+        if [ "$INPUT_INCREMENTAL" = "true" ]; then
+          ARGS+=(--incremental)
+        fi
+        if [ -n "$INPUT_CONFIG" ]; then
+          ARGS+=(--config "$INPUT_CONFIG")
+        fi
+        if [ -n "$INPUT_RULES" ]; then
+          ARGS+=(--rules "$INPUT_RULES")
+        fi
+        if [ -n "$INPUT_EXCLUDE" ]; then
+          ARGS+=(--exclude "$INPUT_EXCLUDE")
+        fi
+        if [ -n "$INPUT_BASELINE" ]; then
+          ARGS+=(--baseline "$INPUT_BASELINE")
+        fi
+
+        set +e
+        node "$ACTION_PATH/dist/bin/deepscan.js" "${ARGS[@]}"
+        SCAN_EXIT=$?
+        set -e
+
+        FINDINGS_COUNT=0
+        if [ -n "$INPUT_OUTPUT" ] && [ -f "$INPUT_OUTPUT" ]; then
+          FINDINGS_COUNT=$(node -e '
+            const fs = require("fs");
+            try {
+              const raw = fs.readFileSync(process.argv[1], "utf8");
+              const data = JSON.parse(raw);
+              if (Array.isArray(data.runs)) {
+                const n = data.runs.reduce((sum, r) => sum + (Array.isArray(r.results) ? r.results.length : 0), 0);
+                console.log(n);
+              } else if (data.summary && typeof data.summary.totalFindings === "number") {
+                console.log(data.summary.totalFindings);
+              } else if (Array.isArray(data.findings)) {
+                console.log(data.findings.length);
+              } else {
+                console.log(0);
+              }
+            } catch {
+              console.log(0);
+            }
+          ' "$INPUT_OUTPUT")
+        fi
+
+        echo "report-path=${INPUT_OUTPUT}" >> "$GITHUB_OUTPUT"
+        echo "exit-code=${SCAN_EXIT}" >> "$GITHUB_OUTPUT"
+        echo "findings-count=${FINDINGS_COUNT}" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "## DeepScan Scan Summary"
+          echo ""
+          echo "| Setting | Value |"
+          echo "| :--- | :--- |"
+          echo "| Target Path | \`${INPUT_PATH}\` |"
+          echo "| Scanners | \`${INPUT_SCANNERS}\` |"
+          echo "| Findings Detected | **${FINDINGS_COUNT}** |"
+          echo "| Report Path | \`${INPUT_OUTPUT:-stdout}\` |"
+          echo "| Exit Code | \`${SCAN_EXIT}\` |"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' && inputs.format == 'sarif' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.report-path }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Enforce Failure Policy
+      shell: bash
+      env:
+        SCAN_EXIT: ${{ steps.scan.outputs.exit-code }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        if [ "$SCAN_EXIT" -eq 2 ]; then
+          exit 2
+        fi
+        if [ "$INPUT_FAIL_ON" != "none" ] && [ "$SCAN_EXIT" -ne 0 ]; then
+          exit "$SCAN_EXIT"
+        fi

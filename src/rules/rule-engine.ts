@@ -55,11 +55,14 @@ export class RuleEngine {
   /**
    * Get rules for a specific scanner type
    */
-  getRulesForScanner(scannerType: 'security' | 'quality'): Rule[] {
+  getRulesForScanner(scannerType: 'security' | 'quality' | 'ops'): Rule[] {
     return this.getAllRules().filter(r => {
       const category = r.category;
       if (scannerType === 'security') {
         return ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'].includes(category);
+      }
+      if (scannerType === 'ops') {
+        return ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance'].includes(category);
       }
       return ['complexity', 'duplication', 'code-smells', 'naming', 'metrics'].includes(category);
     });
@@ -87,9 +90,11 @@ export class RuleEngine {
     try {
       const securityRulesPath = resolveBuiltInPath('security.yml');
       const qualityRulesPath = resolveBuiltInPath('quality.yml');
+      const operationsRulesPath = resolveBuiltInPath('operations.yml');
 
       await this.loadRuleFile(securityRulesPath);
       await this.loadRuleFile(qualityRulesPath);
+      await this.loadRuleFile(operationsRulesPath);
     } catch (error) {
       consola.error('Failed to load built-in rules from YAML files:', error);
     }

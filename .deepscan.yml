@@ -12,7 +12,7 @@ scanners:
       - medium
       - low
   quality:
-    enabled: true
+    enabled: false
     thresholds:
       maxComplexity: 15
       maxFileLength: 500
@@ -22,11 +22,18 @@ scanners:
     enabled: true
     sources:
       - osv
+  ops:
+    enabled: true
+    severity:
+      - critical
+      - high
+      - medium
+      - low
 ai:
   enabled: false
   provider: openai
   model: gemini-2.5-flash
-  apiKey: "key"
+  # apiKey: "${GEMINI_API_KEY}"
  
 rules:
   include:

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { consola } from 'consola';
 import type { Finding, ScanResult, ScanSummary, Severity } from '../types/finding.js';
 import type { DeepScanConfig } from '../types/config.js';
@@ -10,9 +11,10 @@ import { AIValidator } from './ai-validator.js';
 import { ASTParser } from './ast-parser.js';
 import { filterSuppressedFindings } from './suppression.js';
 import { ScanCache } from './cache.js';
+import { DEEPSCAN_VERSION } from '../version.js';
 
 /** DeepScan version */
-const VERSION = '1.2.0';
+const VERSION = DEEPSCAN_VERSION;
 
 /**
  * Main scanning pipeline orchestrator
@@ -24,6 +26,8 @@ export class ScanPipeline {
   private astParser: ASTParser;
   private cache: ScanCache | null = null;
   private findings: Finding[] = [];
+  private seenLargeFileHashes = new Set<string>();
+  private discoveredLockFiles = new Set<string>();
 
   constructor(config: DeepScanConfig) {
     this.config = config;
@@ -89,6 +93,10 @@ export class ScanPipeline {
       consola.warn('No files found to scan');
       return this.buildResult(targetPath, startTime, files.length);
     }
+
+    this.discoveredLockFiles = new Set(
+      files.filter(f => f.isLockFile).map(f => resolve(f.path).toLowerCase()),
+    );
 
     // Step 4: Scan files concurrently with configured worker limit
     let processed = 0;
@@ -162,12 +170,21 @@ export class ScanPipeline {
       return;
     }
 
+    // Deduplicate byte-identical large files (>32KB) within the same scan run (e.g. amalgamated files copied across tutorial folders)
+    if (content.length > 32_768) {
+      if (this.seenLargeFileHashes.has(contentHash)) {
+        return;
+      }
+      this.seenLargeFileHashes.add(contentHash);
+    }
+
     // Get language-specific rules
     const rules = this.ruleEngine.getRulesForLanguage(file.language);
 
     // Build scan context
-    // Parse AST tree for context-aware analysis (degrades gracefully if grammar unavailable)
-    const tree = await this.astParser.parse(content, file.language, file.path);
+    // Parse AST tree for context-aware analysis (skip WASM AST parse on lockfiles, IaC/config files, & huge >250KB amalgamated files)
+    const skipAst = file.isLockFile || file.language === 'dockerfile' || file.language === 'yaml' || file.language === 'config' || content.length > 250_000;
+    const tree = skipAst ? null : await this.astParser.parse(content, file.language, file.path);
 
     const context: ScanFileContext = {
       filePath: file.path,
@@ -177,6 +194,7 @@ export class ScanPipeline {
       parser: this.astParser.getParser(),
       config: this.config,
       rules,
+      discoveredLockFiles: this.discoveredLockFiles,
     };
 
     const fileFindings: Finding[] = [];
@@ -186,6 +204,7 @@ export class ScanPipeline {
       try {
         // Skip disabled scanners
         if (scanner.type === 'security' && !this.config.scanners.security.enabled) continue;
+        if (scanner.type === 'ops' && !this.config.scanners.ops?.enabled) continue;
         if (scanner.type === 'quality' && !this.config.scanners.quality.enabled) continue;
         if (scanner.type === 'cve' && !this.config.scanners.cve.enabled) continue;
 
@@ -194,10 +213,26 @@ export class ScanPipeline {
           if (!file.isDependencyFile || file.isVendorFile) continue;
         }
 
-        // Security and Quality scanners skip lock files, vendor/bundle files, and minified files
-        // These produce massive false positives with no real security or code quality value
-        if (scanner.type === 'security' || scanner.type === 'quality') {
-          if (file.isLockFile || file.isVendorFile || file.isMinified) continue;
+        // Security, Ops, and Quality scanners skip lock files, vendor/bundle files, and minified files
+        // These produce massive false positives with no real security, operational, or code quality value
+        if (scanner.type === 'security' || scanner.type === 'ops' || scanner.type === 'quality') {
+          if (file.isLockFile || file.isVendorFile || file.isMinified || file.language === 'unknown') continue;
+        }
+
+        // Ops and Quality scanners only run on source code languages (not standalone cert/config/IaC files, HTML templates, or >250KB amalgamated files)
+        if (scanner.type === 'ops' || scanner.type === 'quality') {
+          const lowerPath = file.path.toLowerCase();
+          if (
+            file.language === 'config' ||
+            file.language === 'dockerfile' ||
+            file.language === 'yaml' ||
+            lowerPath.endsWith('.erb') ||
+            lowerPath.endsWith('.ejs') ||
+            lowerPath.endsWith('.html') ||
+            content.length > 250_000
+          ) {
+            continue;
+          }
         }
 
         const findings = await scanner.scanFile(context);
@@ -206,6 +241,9 @@ export class ScanPipeline {
         const filteredFindings = findings.filter(f => {
           if (scanner.type === 'security') {
             return this.config.scanners.security.severity.includes(f.severity);
+          }
+          if (scanner.type === 'ops' && this.config.scanners.ops?.severity?.length) {
+            return this.config.scanners.ops.severity.includes(f.severity);
           }
           return true;
         });
@@ -241,9 +279,9 @@ export class ScanPipeline {
       }
       seenFingerprints.add(finding.metadata.fingerprint);
 
-      if (finding.scanner === 'security') {
-        // Group by file, line, and category to catch rules that overlap
-        const key = `${finding.location.file}:${finding.location.startLine}:${finding.category}`;
+      if (finding.scanner === 'security' || finding.scanner === 'ops') {
+        // Group by scanner, file, line, and category to catch rules that overlap
+        const key = `${finding.scanner}:${finding.location.file}:${finding.location.startLine}:${finding.category}`;
         if (!groupedSecurityFindings.has(key)) {
           groupedSecurityFindings.set(key, []);
         }
@@ -258,12 +296,12 @@ export class ScanPipeline {
         deduped.push(group[0]);
       } else {
         // Sort to find the best finding to keep:
-        // 1. Prefer specific rules (e.g. starting with SEC-) over generic ones (starting with security/)
+        // 1. Prefer specific rules (e.g. starting with SEC- or OPS-) over generic ones (starting with security/ or ops/)
         // 2. Prefer higher severity (critical > high > medium > low)
         // 3. Prefer longer/more descriptive message
         group.sort((a, b) => {
-          const isGenericA = a.ruleId.startsWith('security/');
-          const isGenericB = b.ruleId.startsWith('security/');
+          const isGenericA = a.ruleId.startsWith('security/') || a.ruleId.startsWith('ops/');
+          const isGenericB = b.ruleId.startsWith('security/') || b.ruleId.startsWith('ops/');
           
           if (isGenericA && !isGenericB) return 1;
           if (!isGenericA && isGenericB) return -1;
@@ -303,6 +341,7 @@ export class ScanPipeline {
         security: deduped.filter(f => f.scanner === 'security').length,
         quality: deduped.filter(f => f.scanner === 'quality').length,
         cve: deduped.filter(f => f.scanner === 'cve').length,
+        ops: deduped.filter(f => f.scanner === 'ops').length,
       },
       byCategory: {},
       filesScanned,

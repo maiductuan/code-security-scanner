@@ -16,6 +16,7 @@ import { analyzeAuth } from './analyzers/auth.js';
 import { analyzeCrypto } from './analyzers/crypto.js';
 import { analyzeFileOps } from './analyzers/file-ops.js';
 import { analyzeAPISec } from './analyzers/api-sec.js';
+import { analyzeIaC } from './analyzers/iac.js';
 
 // ─── Analyzer Registry ────────────────────────────────────────────────────
 
@@ -33,6 +34,7 @@ const ANALYZERS: SecurityAnalyzer[] = [
   { name: 'crypto', analyze: analyzeCrypto },
   { name: 'file-ops', analyze: analyzeFileOps },
   { name: 'api-sec', analyze: analyzeAPISec },
+  { name: 'iac', analyze: analyzeIaC },
 ];
 
 const TAINT_METADATA: Record<string, { severity: Severity; cwe: string[]; title: string }> = {

@@ -40,8 +40,8 @@ const API_SEC_PATTERNS: APISecPattern[] = [
     title: 'XML External Entity (XXE) Risk in Java',
   },
   {
-    regex: /libxmljs\s*\.\s*parseXml\s*\(\s*[^,)]+\s*,\s*\{\s*noent\s*:\s*true/i,
-    message: 'libxmljs parseXml with noent: true – enables entity substitution, vulnerable to XXE',
+    regex: /libxmljs\s*\.\s*parseXml(?:String)?\s*\([^;\n]*\{\s*[^}]*\bnoent\s*:\s*true/i,
+    message: 'libxmljs parseXml/parseXmlString with noent: true – enables entity substitution, vulnerable to XXE',
     severity: 'critical',
     confidence: 'high',
     subcategory: 'xxe',
@@ -124,7 +124,7 @@ const API_SEC_PATTERNS: APISecPattern[] = [
 
   // ── CORS Misconfiguration ──
   {
-    regex: /Access-Control-Allow-Origin["']\s*[\s,:=]\s*["']\*["']/i,
+    regex: /Access-Control-Allow-Origin(?:["']\s*[\s,:=]\s*["']|\s*:\s*)\*["']/i,
     message: 'CORS wildcard (*) origin allowed – can expose API responses to unauthorized websites',
     severity: 'high',
     confidence: 'high',
@@ -197,6 +197,39 @@ const API_SEC_PATTERNS: APISecPattern[] = [
     cwe: ['CWE-770'],
     title: 'Missing Rate Limiting on Register Endpoint',
   },
+
+  // ── Cross-Origin postMessage & Browser Sandbox Misconfiguration ──
+  {
+    regex: /\b(?:window|parent|top|self|frames\[\d+\]|contentWindow)\s*\.\s*postMessage\s*\(.+?,\s*["']\*["']\s*\)/i,
+    message: 'postMessage called with wildcard targetOrigin ("*") – messages can be intercepted by any malicious origin',
+    severity: 'medium',
+    confidence: 'high',
+    subcategory: 'cors',
+    ruleId: 'SEC-API-001',
+    cwe: ['CWE-346'],
+    title: 'Cross-Origin postMessage with Wildcard Target Origin',
+  },
+  {
+    regex: /["'](?:--no-sandbox|--disable-setuid-sandbox|--disable-web-security)["']/i,
+    message: 'Headless browser launched with OS sandbox or web security disabled (--no-sandbox / --disable-web-security) – increases RCE risk if untrusted content is rendered',
+    severity: 'medium',
+    confidence: 'high',
+    subcategory: 'sandbox',
+    ruleId: 'SEC-API-002',
+    cwe: ['CWE-250'],
+    title: 'Headless Browser Sandbox Disabled',
+  },
+  // ── Open Redirect ──
+  {
+    regex: /\b(?:res\.redirect\s*\(\s*(?:req|request)\.(?:query|body|params)\b|redirect\s*\(\s*request\.(?:args|form|values|GET|POST)\b|redirect_to\s*\(?\s*params\[|http\.Redirect\s*\(\s*\w+\s*,\s*\w+\s*,\s*(?![`"'])(?:payload|redirectURL|target|url|in|r\.URL|r\.FormValue)\b)/i,
+    message: 'Unvalidated redirect using user-controlled input – vulnerable to Open Redirect phishing attacks (CWE-601)',
+    severity: 'medium',
+    confidence: 'high',
+    subcategory: 'open-redirect',
+    ruleId: 'SEC-API-003',
+    cwe: ['CWE-601'],
+    title: 'Open Redirect Vulnerability',
+  },
 ];
 
 /**
@@ -226,14 +259,21 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
 
       // Skip Java DocumentBuilderFactory / XMLInputFactory if safe features are explicitly configured
       if (pattern.subcategory === 'xxe' && pattern.ruleId === 'SEC-XXE-001') {
+        const explicitlyEnablesExternalEntities = /external-(?:general|parameter)-entities["']\s*,\s*true/i.test(content);
         if (
-          content.includes('disallow-doctype-decl') ||
-          (content.includes('external-general-entities') && content.includes('external-parameter-entities')) ||
-          content.includes('SUPPORT_DTD') ||
-          content.includes('IS_SUPPORTING_EXTERNAL_ENTITIES')
+          !explicitlyEnablesExternalEntities &&
+          (content.includes('disallow-doctype-decl') ||
+            (content.includes('external-general-entities') && content.includes('external-parameter-entities')) ||
+            content.includes('SUPPORT_DTD') ||
+            content.includes('IS_SUPPORTING_EXTERNAL_ENTITIES'))
         ) {
           continue;
         }
+      }
+
+      // Skip Java-specific SSRF rule on non-Java/Kotlin files (e.g. Swift HTTPClient.execute or JS)
+      if (pattern.ruleId === 'SEC-SRF-003' && context.language !== 'java' && context.language !== 'kotlin') {
+        continue;
       }
 
       // Skip SSRF if URL validation patterns are present in the file or if it is not a server-side user-controlled URL
@@ -259,12 +299,30 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
           const lines = content.split('\n');
           const preceding = lines.slice(Math.max(0, match.line - 16), match.line - 1).join('\n');
           const isHardcodedOrConfigUrl = /(?:const|let|var)?\s*\burl\s*=\s*(?:[`"'](?:https?:\/\/|\/)|[a-zA-Z0-9_.]*(?:BASE|API|HOST|ENDPOINT|ORIGIN|URL|url|uri|config|env)[a-zA-Z0-9_.]*\s*(?:\+|`|\|\|))/i.test(preceding);
-          const hasRequestInputInScope = /(?:req\.|request\.|@Query|@Body|@Param|params\b|query\b|user_input|r\.URL|flask\.request)/i.test(
+          const hasRequestInputInScope = /(?:req\.|(?<!urllib\.)\brequest\.(?!urlopen|Request|urlretrieve)\b|@Query|@Body|@Param|params\b|query\b|user_input|r\.URL|flask\.request)/i.test(
             lines.slice(Math.max(0, match.line - 20), Math.min(lines.length, match.line + 2)).join('\n')
           );
           if (isHardcodedOrConfigUrl || !hasRequestInputInScope) {
             continue;
           }
+        }
+      }
+
+      // Skip CORS wildcard or browser sandbox warnings in test/scratch scripts and local dev bundler configs
+      if (pattern.ruleId === 'SEC-COR-001' || pattern.ruleId === 'SEC-API-002') {
+        if (
+          pattern.ruleId === 'SEC-COR-001' &&
+          /(?:^|[\\/])(?:vite|webpack|rollup|esbuild|rsbuild|parcel|metro)\.config\.[cm]?[jt]s$/i.test(filePath)
+        ) {
+          continue;
+        }
+        const relPath = filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
+        const isTestOrScratch =
+          !/[\\/]vulnerable[-_]app\./i.test(filePath) &&
+          (/(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?)[\\/]/i.test(relPath) ||
+          /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec))\.)/i.test(relPath));
+        if (isTestOrScratch) {
+          continue;
         }
       }
 

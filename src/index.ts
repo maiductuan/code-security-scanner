@@ -2,10 +2,14 @@
 // https://github.com/deepscan/deepscan-cli
 
 export { ScanPipeline, generateFingerprint } from './core/pipeline.js';
+export { loadBaseline, saveBaseline, applyBaseline } from './core/baseline.js';
+export type { BaselineFile } from './core/baseline.js';
+export { DEEPSCAN_VERSION } from './version.js';
 export { loadConfig } from './config/loader.js';
 export { RuleEngine } from './rules/rule-engine.js';
 export { getReporter } from './reporters/index.js';
 export { SecurityScanner } from './scanners/security/index.js';
+export { OperationsScanner } from './scanners/ops/index.js';
 export { QualityScanner } from './scanners/quality/index.js';
 export { CVEScanner } from './scanners/cve/index.js';
 

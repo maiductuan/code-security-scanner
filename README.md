@@ -6,7 +6,7 @@
 *Zero False Positives Architecture • AST-Powered Context • AI Auto-Remediation*
 
 [![npm version](https://img.shields.io/npm/v/deepscan-cli.svg)](https://www.npmjs.com/package/deepscan-cli)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](http://makeapullrequest.com)
 [![DevSecOps](https://img.shields.io/badge/Security-Shift--Left-blue)](https://github.com/topics/devsecops)
@@ -21,20 +21,27 @@ Tired of commercial tools like SonarQube, Checkmarx, or Semgrep drowning your CI
 
 ## ✨ Why Choose DeepScan? (Features)
 
-### 🛡️ Enterprise-Grade SAST (Static Analysis)
+### 🛡️ Enterprise-Grade SAST & Container IaC
 - **Injection Detection** — Catch SQLi, Command Injection, Code Injection, and SSRF.
 - **XSS & Frontend Security** — Deep DOM analysis (`innerHTML`, `document.write`, React/Vue sinks).
 - **Advanced Secrets Detection** — Flag hardcoded passwords, API keys, and high-entropy tokens with zero test-file noise.
 - **Crypto & Auth** — Prevent weak hashing (MD5/SHA1), insecure JWTs, and session misconfigurations.
+- **Dockerfile & Compose IaC** — Flag root final stages, hardcoded `ENV`/`ARG` secrets, remote `ADD`/`curl | sh`, `privileged: true`, and `docker.sock` mounts.
 
-### 📊 Code Quality & Clean Code
+### ⚙️ Operations & OOM-Kill Reliability (`--ops`)
+- **OOM & Unbounded Memory** — Detect API/DB queries loading entire tables without pagination (`findMany()`, `::all()`, `SELECT *` without `LIMIT`), uncapped client `limit` parameters, unbounded body/file buffering, and unbounded in-memory caches.
+- **Timeouts & Resilience** — Flag outbound HTTP calls without timeouts, infinite retry loops without max attempts, and unlimited connection pool settings.
+- **Resource & Connection Leaks** — Catch unclosed HTTP responses/DB handles, uncleaned timers/listeners, and DB/cache clients instantiated per request.
+- **Operational Bottlenecks** — Identify N+1 queries inside loops, blocking synchronous I/O/crypto in async route handlers, unbounded `Promise.all` fan-out, and ReDoS patterns.
+
+### 📊 Code Quality & Clean Code (opt-in via `--quality`)
 - **Complexity Analysis** — Enforce Cyclomatic & Cognitive complexity limits.
-- **Code Duplication** — AST-powered semantic duplicate detection.
-- **Code Smells** — Catch magic numbers, empty catch blocks, and tech debt (TODO/FIXME).
+- **Code Duplication** — Semantic duplicate block detection with coalesced reporting.
+- **Code Smells** — Catch unused imports, magic numbers, empty catch blocks, and tech debt (TODO/FIXME).
 
-### 🔗 SCA & Dependency Scanning (Supply Chain Security)
-- **Universal Package Support** — npm, pip, Maven, Go modules, Cargo, Composer, RubyGems.
-- **OSV Database Integration** — Real-time vulnerability checking using Google's Open Source Vulnerabilities.
+### 🔗 Lockfile-First SCA & Dependency Scanning (`--cve`)
+- **Universal Package & Lockfile Support** — `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `Pipfile.lock`, `go.sum`/`go.mod`, `gradle.lockfile`/`libs.versions.toml`/`pom.xml`, `Cargo.lock`, `composer.lock`, `Gemfile.lock`, NuGet.
+- **Zero Minimum-Range False Positives** — Monorepo-aware lockfile resolution strictly prioritizes exact locked versions over manifest minimum ranges (e.g., `^1.0.0`) and caches OSV.dev queries locally.
 
 ### 🧠 Next-Gen Capabilities (The "Secret Sauce")
 - **AST-Powered False Positive Reduction** — DeepScan understands code. It knows the difference between a password in a test fixture vs. production code.
@@ -63,11 +70,15 @@ npm install -g deepscan-cli
 # Initialize configuration
 deepscan init
 
-# Scan current directory
+# Scan current directory (defaults to: security + ops)
 deepscan scan
 
-# Scan specific path
-deepscan scan ./src
+# Explicitly include quality & lockfile-first CVE scanners
+deepscan scan ./src --scanners security,ops,quality,cve
+
+# Save a baseline on legacy repos and fail CI only on newly introduced findings
+deepscan scan ./src --save-baseline .deepscan-baseline.json
+deepscan scan ./src --baseline .deepscan-baseline.json --fail-on critical,high
 
 # Scan with specific format output
 deepscan scan ./src --format json --output results.json
@@ -106,15 +117,18 @@ scanners:
     enabled: true
     severity: [critical, high, medium]
   quality:
-    enabled: true
+    enabled: false  # opt-in via --quality or enabled: true
     thresholds:
       maxComplexity: 15
       maxFileLength: 500
       maxFunctionLength: 50
   cve:
-    enabled: true
+    enabled: false  # opt-in via --cve or enabled: true
     sources: [osv]
     failOnSeverity: critical
+  ops:
+    enabled: true
+    severity: [critical, high, medium, low]
 
 rules:
   include: ["*"]
@@ -189,8 +203,9 @@ deepscan scan --rules ./my-rules/
 
 | Option | Shortcut | Description | Default | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| `--scanners <names>` | `-s` | Comma-separated list of scanner engines to run (`security`, `quality`, `cve`) | `security,quality,cve` | `deepscan scan -s security,cve` |
+| `--scanners <names>` | `-s` | Comma-separated list of scanner engines to run (`security`, `ops`, `quality`, `cve`) | `security,ops` | `deepscan scan -s security,ops,cve` |
 | `--security` | N/A | Run security scanner only | N/A | `deepscan scan --security` |
+| `--ops` | N/A | Run operational & OOM reliability scanner only | N/A | `deepscan scan --ops` |
 | `--quality` | N/A | Run quality scanner only | N/A | `deepscan scan --quality` |
 | `--cve` | N/A | Run CVE/dependency scanner only | N/A | `deepscan scan --cve` |
 | `--format <format>` | `-f` | Output format: `json`, `csv`, `html`, `sarif`, `console` | `console` | `deepscan scan -f html` |
@@ -223,6 +238,54 @@ deepscan init --preset node-api         # Initialize config with preset
 # Report conversion
 deepscan report convert results.json --to html --output report.html
 ```
+
+---
+
+## 🤖 GitHub Actions (CI/CD & Code Scanning)
+
+Run DeepScan automatically on every push and pull request, detect security & OOM-kill bugs, and upload SARIF results directly to the **GitHub Security → Code Scanning** tab:
+
+```yaml
+name: DeepScan Security & Ops Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  deepscan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run DeepScan (SAST + Ops/OOM-Kill)
+        uses: maiductuan/code-security-scanner@v1.2.0
+        with:
+          path: '.'
+          scanners: 'security,ops'
+          fail-on: 'critical,high'
+          upload-sarif: 'true'
+```
+
+### Action Inputs
+
+| Input | Description | Default |
+| :--- | :--- | :--- |
+| `path` | Target path to scan | `.` |
+| `scanners` | Comma-separated scanners (`security,ops,quality,cve`) | `security,ops` |
+| `severity` | Severities to report (`critical,high,medium,low`) | `critical,high,medium,low` |
+| `fail-on` | Severities that fail the job (`none` to never fail) | `critical,high` |
+| `format` | Output format (`sarif`, `json`, `html`, `csv`, `console`) | `sarif` |
+| `output` | Output report file path | `deepscan-results.sarif` |
+| `upload-sarif` | Upload SARIF report to GitHub Code Scanning | `true` |
+| `baseline` | Optional baseline JSON file path to ignore existing findings | `""` |
+| `deep` | Enable taint flow & semantic analysis | `false` |
 
 ---
 
@@ -261,6 +324,7 @@ CLI → Pipeline → File Discovery → Language Detection
                 ↓
         Scanner Engines (parallel)
         ├── Security Scanner (patterns, taint, context)
+        ├── Operations Scanner (OOM-kill, timeouts, leaks, N+1)
         ├── Quality Scanner (complexity, duplication, metrics)
         └── CVE Scanner (dependency parsing, OSV query)
                 ↓
@@ -273,21 +337,20 @@ CLI → Pipeline → File Discovery → Language Detection
 
 ---
 
-## 📊 Comparison
+## 📊 Feature Comparison
 
-| Feature | DeepScan | SonarQube | Semgrep | Trivy |
-|---------|----------|-----------|---------|-------|
-| SAST | ✅ | ✅ | ✅ | ❌ |
-| SCA/CVE | ✅ | ✅ | ❌ | ✅ |
-| Secrets | ✅ | ✅ | ✅ | ✅ |
-| Context-Aware | ✅ | ❌ | ❌ | ❌ |
-| Taint Analysis | ✅ | ✅ | ✅ | ❌ |
-| AI Validation | ✅ | ❌ | ✅ | ❌ |
-| Zero Infrastructure | ✅ | ❌ | ✅ | ✅ |
-| Custom Rules (YAML) | ✅ | ❌ | ✅ | ❌ |
-| HTML Report | ✅ | ✅ | ✅ | ✅ |
-| SARIF Output | ✅ | ✅ | ✅ | ✅ |
-| Free & Open Source | ✅ | Partial | Partial | ✅ |
+| Feature | DeepScan | SonarQube Community | Semgrep OSS | Trivy | Gitleaks |
+|---------|:--------:|:-------------------:|:-----------:|:-----:|:--------:|
+| **SAST (13 Languages)** | ✅ (13/13) | ⚠️ (7/13 — C/C++/Swift Paywalled, Rust Unsupported, Java/C# require build) | ✅ | ❌ | ❌ |
+| **SCA / CVE (Transitive Lockfiles, NuGet, Gradle TOML)** | ✅ | ❌ | ❌ | ✅ | ❌ |
+| **Secrets & Standalone Cert/Config (`.pem`, `.key`, `.env`, `.conf`)** | ✅ | ⚠️ Partial | ✅ | ✅ | ✅ |
+| **AST & Sanitizer Context-Aware FP Filtering** | ✅ | ⚠️ Partial | ⚠️ Partial | ❌ | ❌ |
+| **Inter-Procedural Taint Tracking** | ✅ | ❌ (Paid Edition) | ⚠️ (Pro Engine) | ❌ | ❌ |
+| **Code Quality, Complexity & Duplication** | ✅ | ✅ | ❌ | ❌ | ❌ |
+| **AI-Assisted Validation & Auto-Remediation** | ✅ | ❌ | ⚠️ (Cloud Paid) | ❌ | ❌ |
+| **Zero Infrastructure (Single CLI)** | ✅ | ❌ (Requires Server + DB) | ✅ | ✅ | ✅ |
+| **Custom Rules (YAML) & SARIF / HTML Reports** | ✅ | ❌ | ✅ | ✅ | ✅ |
+| **100% Free & Open Source** | ✅ | Partial | Partial | ✅ | ✅ |
 
 ---
 
@@ -305,8 +368,8 @@ This section is intended for developers and users who want to run DeepScan from 
 ### Setup
 Clone the repository and install all dependencies:
 ```bash
-git clone https://github.com/your-org/code-scan-security.git
-cd code-scan-security
+git clone https://github.com/maiductuan/code-security-scanner.git
+cd code-security-scanner
 npm install
 ```
 
@@ -363,49 +426,146 @@ npm run lint
 ```
 
 ### Rule & Script Development
-- To test converting a single Semgrep rule file:
+- To validate DeepScan's built-in rulesets ([security.yml](./rules/built-in/security.yml), [quality.yml](./rules/built-in/quality.yml), [operations.yml](./rules/built-in/operations.yml)) after editing rules:
   ```bash
-  npx tsx scripts/convert-rules.ts --input tests/fixtures/semgrep-sample.yml --output rules/built-in/converted-semgrep.yml
+  npm run rules:update
   ```
-- To run the full automated download/convert script:
-  1. Make changes inside [scripts/update-rules.ts](file:///d:/code/code-scan-security/scripts/update-rules.ts).
-  2. Execute the update script:
-     ```bash
-     npm run rules:update
-     ```
-  3. Run the test suite:
-     ```bash
-     npm run test
-     ```
+- Optional local helper for converting your own custom YAML rules into DeepScan custom rule format:
+  ```bash
+  npx tsx scripts/convert-rules.ts --input tests/fixtures/semgrep-sample.yml --output ./my-rules/converted.yml
+  ```
+- Run the test suite:
+  ```bash
+  npm run test
+  ```
 
 ---
 
 ## 📊 Benchmark & Accuracy Results
 
-To verify DeepScan's detection capability, we maintain a realistic multi-language monorepo benchmark in the `examples/` directory. It includes vulnerable controllers, web views, dynamic routing, and dependency manifests alongside their secure counterparts for **Node/Express/NestJS**, **Python/Flask/Django**, **Go/net/http**, and **PHP/Laravel**.
+We validate DeepScan using a **two-tier evaluation methodology**:
+1. **Ground-Truth Monorepo Evaluation (`examples/`)**: Measures exact **Recall** and **Precision** against paired vulnerable and remediated ("safe") implementations.
+2. **Global 39-Repository Open-Source Benchmark (13 Languages × 3 Tiers = 9,230 Files)**: Head-to-head comparison against **Semgrep (`p/default`)**, **Trivy (`vuln,secret`)**, **Gitleaks**, and **SonarQube Community** across **39 real-world GitHub repositories** (3 repositories per language: *Vulnerable Security Benchmarks*, *Real-World Applications*, and *Production Frameworks/Libraries*).
 
-Our automated evaluation framework measures **Recall** (detection coverage of ground-truth bugs) and **Precision** (avoidance of false alarms on clean code).
+---
 
-### Latest Benchmark Results (v1.0)
+### 1. Ground-Truth Monorepo Evaluation (`npm run evaluate`)
 
-- **Total Ground-Truth Bugs**: 29
-- **Recall (Detection Rate)**: **100.0%** (29/29 bugs caught)
-- **Precision (False Positive Rate)**: **100.0%** (0 false alarms triggered)
+- **Total Ground-Truth Bugs**: `29`
+- **Recall (Detection Rate)**: **100.0%** (`29/29` bugs caught)
+- **Precision (Zero False Positives)**: **100.0%** (`0` false alarms on safe equivalents)
 - **F1 Score**: **100.0%**
 
-#### Language Breakdown
+| Language / Framework | Expected Bugs | Caught (TP) | Missed (FN) | False Alarms (FP) | Recall | Precision |
+|----------------------|:-------------:|:-----------:|:-----------:|:-----------------:|:------:|:---------:|
+| **JavaScript / TypeScript (Express, NestJS)** | 13 | 13 | 0 | 0 | **100.0%** | **100.0%** |
+| **Python (Flask, Django)** | 7 | 7 | 0 | 0 | **100.0%** | **100.0%** |
+| **Go (net/http)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
+| **Java (Maven, Spring)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
+| **PHP (Laravel, Blade)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
 
-| Language / Framework | Expected Bugs | Caught (TP) | Missed (FN) | False Alarms (FP) | Accuracy (Recall) |
-|----------------------|---------------|-------------|-------------|-------------------|-------------------|
-| **JavaScript / TypeScript (Express, NestJS)** | 13 | 13 | 0 | 0 | **100.0%** |
-| **Python (Flask, Django)** | 7 | 7 | 0 | 0 | **100.0%** |
-| **Go (net/http)** | 3 | 3 | 0 | 0 | **100.0%** |
-| **Java (Maven, standard)** | 3 | 3 | 0 | 0 | **100.0%** |
-| **PHP (Laravel, Blade)** | 3 | 3 | 0 | 0 | **100.0%** |
-
-To run the accuracy evaluation script and generate the interactive [evaluation-report.html](file:///d:/code/code-scan-security/evaluation-report.html) dashboard:
+Run the ground-truth evaluation locally:
 ```bash
 npm run evaluate
+```
+
+---
+
+### 2. Global 39-Repository Benchmark: DeepScan vs. Semgrep, Trivy, Gitleaks & SonarQube (13 Languages)
+
+Each of the **13 supported languages** is benchmarked across **3 repositories** (`39` repositories, `9,230` files total) covering deliberately vulnerable OWASP benchmarks, full-stack applications, and production frameworks.
+
+#### Aggregated Results by Language (13 Languages × 3 Repositories = 39 Repos)
+
+| Language (3 Repos / Lang) | Files Scanned | DeepScan Time | 🏆 DeepScan (`SAST / Sec / CVE`) | Semgrep Raw (`Real Code SAST* / Sec`) | Trivy (`CVE / Sec`) | Gitleaks (`Sec`) | SonarQube Community |
+| :--- | ---: | ---: | :--- | :--- | :--- | :--- | :--- |
+| **1. JavaScript** (`NodeGoat`, `dvna`, `express`) | 254 | **5.7s** | **`39` / `11` / `121`** | `86` (**`35` real**) / `4` | `93` / `1` | `3` | `17` Vuln on `NodeGoat` |
+| **2. TypeScript** (`bulletproof`, `nestjs`, `zod`) | 1,007 | **40.3s** | **`4` / `0` / `918`** | `45` (**`3` real**) / `1` | `698` / `1` | `3` | `0` Vuln / `2` Hotspots |
+| **3. Python** (`pygoat`, `vulpy`, `flask`) | 295 | **8.6s** | **`104` / `18` / `1,181`** | `225` (**`110` real**) / `2` | `583` / `4` | `17` | `59` Vuln on `pygoat` |
+| **4. Java** (`WebGoat`, `VulnerableApp`, `petclinic`) | 1,099 | **15.7s** | **`113` / `25` / `190`** | `248` (**`119` real**) / `29` | `0` / `13` | `40` | ❌ **Failed** *(Requires `.class` build)* |
+| **5. Go** (`go-test-bench`, `gin`, `echo`) | 351 | **10.7s** | **`26` / `2` / `58`** | `44` (**`28` real**) / `2` | `80` / `1` | `6` | `11` Vuln on `go-test-bench` |
+| **6. PHP** (`DVWA`, `xvwa`, `Slim`) | 363 | **4.6s** | **`153` / `9` / `6`** | `90` (**`88` real**) / `0` | `1` / `0` | `1` | `78` Vuln on `DVWA` |
+| **7. Ruby** (`railsgoat`, `sinatra`, `clearance`) | 458 | **8.0s** | **`41` / `4` / `384`** | `60` (**`45` real**) / `2` | `188` / `0` | `2` | `9` Vuln on `railsgoat` |
+| **8. Rust** (`actix`, `axum`, `ripgrep`) | 763 | **21.4s** | **`7` / `15` / `719`** | `14` (**`0` in `.rs`**) / `13` | `6` / `7` | `16` | ❌ **Unsupported** |
+| **9. C** (`hiredis`, `libyaml`, `mongoose`) | 1,110 | **83.6s** | **`16` / `41` / `0`** | `29` (**`0` in `.c`**) / `2` | `0` / `2` | `44` | ❌ **Paywalled** *(Developer Edition)* |
+| **10. C++** (`fmt`, `spdlog`, `cpp-httplib`) | 317 | **22.8s** | **`8` / `0` / `0`** | `19` (**`14` real**) / `0` | `0` / `0` | `11` | ❌ **Paywalled** *(Developer Edition)* |
+| **11. C#** (`eShopOnWeb`, `WebGoat.NET`, `Dapper`) | 601 | **6.4s** | **`42` / `3` / `14`** | `82` (**`28` real**) / `0` | `13` / `0` | `1` | ❌ **Failed** *(Requires MSBuild)* |
+| **12. Kotlin** (`ktor-samples`, `koin`, `okhttp`) | 1,544 | **19.2s** | **`14` / `11` / `1`** | `26` (**`18` real**) / `1` | `78` / `1` | `22` | `0` Vuln / `4` Hotspots |
+| **13. Swift** (`vapor`, `Alamofire`, `swift-crypto`) | 1,070 | **24.2s** | **`47` / `45` / `0`** | `347` (**`0` in `.swift`**) / `45` | `9` / `1` | `2,208`* | ❌ **Paywalled** *(Developer Edition)* |
+| **TOTAL (39 Repos)** | **9,232** | **271.2s** | **`614` SAST / `184` Sec / `3,592` CVE** | `1,315` (**`~488` real**) / `99` Sec | `1,749` CVE / `30` Sec | `2,374`* Sec | **Only 7/13 Languages Supported** |
+
+> \* **Note on Semgrep & Gitleaks Raw Counts**:
+> - Bug-by-bug (`file:line`) inspection reveals that **~62% of Semgrep's raw alerts (`827 / 1,315`) are non-code noise or false positives**: `166` `django-no-csrf-token` alerts firing on static `.html` forms (including `107` in Java `WebGoat`, `4` in Rust `actix`, and `3` in Node.js `NodeGoat`), `346` duplicate GitHub Actions YAML alerts in `Alamofire`, `54` false SQLi alerts on `UPPER_SNAKE_CASE` constant table names (`+ USER_TB_NAME`) in `WebGoat.NET`, `53` CDN `<script>` `missing-integrity` alerts, and `63` regex alerts inside bundled vendor JS (`ace.js`, `moment.js`) or regex test suites (`zod`).
+> - On `apple/swift-crypto`, Gitleaks flags `2,203` hex/base64 test vectors inside `Tests/` as secret leaks, whereas DeepScan and Semgrep report `38` and `37` PEM private keys respectively.
+
+#### Key Benchmark Highlights
+- **100% Zero False Positives on Clean Production Architectures**: Across **6 clean reference repositories** (`lujakob/nestjs-realworld-example-app`, `spring-projects/spring-petclinic`, `yaml/libyaml`, `gabime/spdlog`, `dotnet-architecture/eShopOnWeb`, and `Alamofire/Alamofire`), **DeepScan triggers `0` SAST false alarms (`0` findings)**.
+- **Zero False Positives on Remediated `impossible.php` targets**: In `digininja/DVWA`, every vulnerability module includes `low.php`, `medium.php`, `high.php` (vulnerable) and `impossible.php` (securely patched with prepared statements and `intval()`). DeepScan catches **`123` real vulnerabilities** across `low`/`medium`/`high` while achieving **`0` false positives across all `impossible.php` files** (whereas Semgrep triggers 2 false positives on `impossible.php`).
+- **2.05× More CVEs Detected than Trivy (`3,592` vs. `1,749`)**: DeepScan parses transitive dependency trees from `package-lock.json`, `yarn.lock`, `Gemfile.lock`, `Cargo.lock`, MSBuild `Directory.Packages.props` (with `$(Property)` variable substitution), and Gradle Version Catalogs (`gradle/libs.versions.toml`).
+
+#### Detailed 39-Repository Breakdown
+
+<details>
+<summary><b>Click to expand all 39 repositories (13 Languages × 3 Tiers)</b></summary>
+
+| # | Language | Repository | Tier | Files | Time | DeepScan (`SAST / Sec / CVE`) | Semgrep Raw (`Real / Sec`) | Trivy (`CVE / Sec`) | Gitleaks (`Sec`) |
+| :-: | :--- | :--- | :--- | ---: | ---: | :--- | :--- | :--- | :--- |
+| 1 | **JavaScript** | `OWASP/NodeGoat` | Vulnerable App | 44 | 4.0s | **`8` / `4` / `83`** | `23` (`7` real) / `4` | `93` / `1` | `3` |
+| 2 | **JavaScript** | `appsecco/dvna` | Vulnerable App | 67 | 1.7s | **`21` / `1` / `36`** | `20` (`14` real) / `0` | `0` / `0` | `0` |
+| 3 | **JavaScript** | `expressjs/express` | Production Lib | 143 | 2.6s | **`10` / `6` / `2`** | `43` (`14` real) / `0` | `0` / `0` | `0` |
+| 4 | **TypeScript** | `alan2207/bulletproof-react` | Real-World App | 439 | 20.6s | **`3` / `0` / `762`** | `5` (`1` real) / `0` | `312` / `0` | `0` |
+| 5 | **TypeScript** | `lujakob/nestjs-realworld-example-app` | Real-World App | 37 | 3.0s | **`0` / `0` / `127`** | `0` (`0` real) / `0` | `354` / `0` | `0` |
+| 6 | **TypeScript** | `colinhacks/zod` | Production Lib | 531 | 16.7s | **`1` / `0` / `29`** | `40` (`2` real) / `1` | `32` / `1` | `3` |
+| 7 | **Python** | `adeyosemanputra/pygoat` | Vulnerable App | 143 | 5.4s | **`56` / `15` / `1,125`** | `164` (`75` real) / `2` | `568` / `4` | `10` |
+| 8 | **Python** | `fportantier/vulpy` | Vulnerable App | 64 | 0.5s | **`40` / `3` / `0`** | `45` (`29` real) / `0` | `0` / `0` | `1` |
+| 9 | **Python** | `pallets/flask` | Production Lib | 88 | 2.8s | **`8` / `0` / `56`** | `16` (`5` real) / `0` | `15` / `0` | `6` |
+| 10 | **Java** | `WebGoat/WebGoat` | Vulnerable App | 724 | 8.5s | **`54` / `17` / `169`** | `196` (`63` real) / `13` | `0` / `0` | `24` |
+| 11 | **Java** | `SasanLabs/VulnerableApp` | Vulnerable App | 308 | 5.7s | **`59` / `8` / `0`** | `48` (`48` real) / `16` | `0` / `13` | `16` |
+| 12 | **Java** | `spring-projects/spring-petclinic` | Real-World App | 67 | 1.5s | **`0` / `0` / `21`** | `4` (`1` real) / `0` | `0` / `0` | `0` |
+| 13 | **Go** | `Contrast-Security-OSS/go-test-bench` | Vulnerable App | 131 | 2.2s | **`17` / `0` / `42`** | `21` (`21` real) / `0` | `64` / `0` | `0` |
+| 14 | **Go** | `gin-gonic/gin` | Production Lib | 103 | 3.1s | **`6` / `1` / `8`** | `20` (`5` real) / `1` | `8` / `0` | `4` |
+| 15 | **Go** | `labstack/echo` | Production Lib | 117 | 5.4s | **`3` / `1` / `8`** | `3` (`2` real) / `1` | `8` / `1` | `2` |
+| 16 | **PHP** | `digininja/DVWA` | Vulnerable App | 181 | 1.9s | **`123` / `9` / `0`** | `71` (`69` real) / `0` | `1` / `0` | `1` |
+| 17 | **PHP** | `s4n7h0/xvwa` | Vulnerable App | 56 | 0.5s | **`28` / `0` / `0`** | `19` (`18` real) / `0` | `0` / `0` | `0` |
+| 18 | **PHP** | `slimphp/Slim` | Production Lib | 126 | 2.2s | **`2` / `0` / `6`** | `0` (`0` real) / `0` | `0` / `0` | `0` |
+| 19 | **Ruby** | `OWASP/railsgoat` | Vulnerable App | 166 | 3.1s | **`28` / `2` / `74`** | `41` (`31` real) / `1` | `116` / `0` | `1` |
+| 20 | **Ruby** | `sinatra/sinatra` | Production Lib | 173 | 3.5s | **`12` / `0` / `258`** | `5` (`5` real) / `1` | `0` / `0` | `1` |
+| 21 | **Ruby** | `thoughtbot/clearance` | Production Lib | 119 | 1.4s | **`1` / `2` / `52`** | `14` (`9` real) / `0` | `72` / `0` | `0` |
+| 22 | **Rust** | `actix/examples` | Real-World App | 266 | 7.1s | **`2` / `7` / `76`** | `10` (`0` `.rs`) / `6` | `6` / `7` | `7` |
+| 23 | **Rust** | `tokio-rs/axum` | Production Lib | 383 | 8.8s | **`1` / `8` / `642`** | `2` (`0` `.rs`) / `7` | `0` / `0` | `9` |
+| 24 | **Rust** | `BurntSushi/ripgrep` | Production Lib | 114 | 5.5s | **`4` / `0` / `1`** | `2` (`0` `.rs`) / `0` | `0` / `0` | `0` |
+| 25 | **C** | `redis/hiredis` | Production Lib | 53 | 1.9s | **`3` / `0` / `0`** | `0` (`0` real) / `0` | `0` / `0` | `0` |
+| 26 | **C** | `yaml/libyaml` | Production Lib | 24 | 1.4s | **`0` / `0` / `0`** | `0` (`0` real) / `0` | `0` / `0` | `0` |
+| 27 | **C** | `cesanta/mongoose` | Production Lib | 1,033 | 80.3s | **`13` / `41` / `0`** | `29` (`0` `.c`) / `2` | `0` / `2` | `44` |
+| 28 | **C++** | `fmtlib/fmt` | Production Lib | 83 | 5.2s | **`1` / `0` / `0`** | `5` (`1` `.cc`) / `0` | `0` / `0` | `0` |
+| 29 | **C++** | `gabime/spdlog` | Production Lib | 154 | 3.3s | **`0` / `0` / `0`** | `0` (`0` real) / `0` | `0` / `0` | `0` |
+| 30 | **C++** | `yhirose/cpp-httplib` | Production Lib | 80 | 14.3s | **`7` / `0` / `0`** | `14` (`13` real) / `0` | `0` / `0` | `11` |
+| 31 | **C#** | `dotnet-architecture/eShopOnWeb` | Real-World App | 266 | 2.2s | **`0` / `2` / `5`** | `1` (`1` real) / `0` | `4` / `0` | `1` |
+| 32 | **C#** | `jerryhoff/WebGoat.NET` | Vulnerable App | 166 | 1.2s | **`35` / `1` / `0`** | `70` (`16` real / `54` FP) / `0` | `0` / `0` | `0` |
+| 33 | **C#** | `DapperLib/Dapper` | Production Lib | 169 | 3.0s | **`7` / `0` / `9`** | `11` (`11` real) / `0` | `9` / `0` | `0` |
+| 34 | **Kotlin** | `ktorio/ktor-samples` | Real-World App | 275 | 2.3s | **`6` / `2` / `0`** | `3` (`3` real) / `0` | `0` / `0` | `1` |
+| 35 | **Kotlin** | `InsertKoinIO/koin` | Production Lib | 569 | 5.2s | **`1` / `0` / `0`** | `3` (`0` `.kt`) / `0` | `0` / `0` | `0` |
+| 36 | **Kotlin** | `square/okhttp` | Production Lib | 700 | 11.8s | **`7` / `9` / `1`** | `20` (`15` real) / `1` | `78` / `1` | `21` |
+| 37 | **Swift** | `vapor/vapor` | Production Lib | 282 | 4.1s | **`9` / `7` / `0`** | `0` (`0` real) / `8` | `0` / `1` | `5` |
+| 38 | **Swift** | `Alamofire/Alamofire` | Production Lib | 104 | 4.9s | **`0` / `0` / `0`** | `346` (`0` `.swift`) / `0` | `9` / `0` | `0` |
+| 39 | **Swift** | `apple/swift-crypto` | Production Lib | 684 | 15.2s | **`38` / `38` / `0`** | `1` (`0` `.swift`) / `37` | `0` / `0` | `2,203` |
+
+</details>
+
+#### Running the 39-Repository Benchmark Suite (`npm run benchmark`)
+
+```bash
+# Run the full 39-repository benchmark across all 13 languages (auto-clones missing repos into .benchmark-repos/)
+npm run benchmark
+
+# Fast SAST + Secrets run (skip network OSV.dev CVE queries)
+npm run benchmark -- --no-cve
+
+# Filter by specific languages or repository IDs
+npm run benchmark -- --lang=javascript,python,go,csharp
+
+# Re-run live Docker containers (Semgrep, Trivy, Gitleaks) in 1-CPU throttled mode
+npm run benchmark -- --with-docker
 ```
 
 ---
@@ -413,10 +573,10 @@ npm run evaluate
 ## 📚 Documentation
 
 For detailed setup and operational instructions, see:
-- [Administrator Guide](file:///d:/code/code-scan-security/docs/admin-guide.md) — System configuration, automatic ruleset updates, CLI options reference, and rule distribution.
+- [Administrator Guide](./docs/admin-guide.md) — System configuration, automatic ruleset updates, CLI options reference, and rule distribution.
 
 ---
 
 ## 📄 License
 
-MIT © DeepScan Contributors
+Licensed under the [Apache License 2.0](./LICENSE) — Copyright © 2026 DeepScan Contributors.

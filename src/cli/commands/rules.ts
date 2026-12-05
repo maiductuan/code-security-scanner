@@ -21,7 +21,7 @@ export function createRulesCommand(): Command {
     .option('-c, --category <category>', 'Filter by category')
     .option('-s, --severity <severity>', 'Filter by severity')
     .option('-l, --language <language>', 'Filter by language')
-    .option('--scanner <type>', 'Filter by scanner type (security, quality)')
+    .option('--scanner <type>', 'Filter by scanner type (security, ops, quality)')
     .action(async (options: Record<string, string | undefined>) => {
       try {
         const ruleEngine = new RuleEngine(DEFAULT_CONFIG as DeepScanConfig);
@@ -40,11 +40,16 @@ export function createRulesCommand(): Command {
           allRules = allRules.filter(r => r.languages.includes(options.language!) || r.languages.includes('*'));
         }
         if (options.scanner) {
-          const secCategories = ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops'];
+          const secCategories = ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'];
+          const opsCategories = ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance'];
           if (options.scanner === 'security') {
             allRules = allRules.filter(r => secCategories.includes(r.category));
+          } else if (options.scanner === 'ops') {
+            allRules = allRules.filter(r => opsCategories.includes(r.category));
           } else {
-            allRules = allRules.filter(r => !secCategories.includes(r.category));
+            allRules = allRules.filter(
+              r => !secCategories.includes(r.category) && !opsCategories.includes(r.category),
+            );
           }
         }
 
@@ -53,9 +58,9 @@ export function createRulesCommand(): Command {
 
         const severityColors: Record<string, (s: string) => string> = {
           critical: chalk.bgRed.white,
-          error: chalk.red,
-          warning: chalk.yellow,
-          info: chalk.blue,
+          high: chalk.red,
+          medium: chalk.yellow,
+          low: chalk.blue,
         };
 
         for (const rule of allRules) {
@@ -127,7 +132,12 @@ export function createRulesCommand(): Command {
     .action(async () => {
       console.log(chalk.bold('\n📂 Rule Categories\n'));
       for (const cat of RULE_CATEGORIES) {
-        const scanner = cat.scanner === 'security' ? chalk.red('🛡 Security') : chalk.blue('📊 Quality');
+        const scanner =
+          cat.scanner === 'security'
+            ? chalk.red('🛡 Security')
+            : cat.scanner === 'ops'
+              ? chalk.magenta('⚙️ Ops')
+              : chalk.blue('📊 Quality');
         console.log(`  ${chalk.cyan(cat.id.padEnd(20))} ${scanner}  ${cat.name}`);
         console.log(`  ${' '.repeat(20)}          ${chalk.dim(cat.description)}`);
         console.log();

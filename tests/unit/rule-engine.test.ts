@@ -57,12 +57,15 @@ describe('Rule Engine', () => {
     await engine.initialize();
 
     const securityRules = engine.getRulesForScanner('security');
+    const opsRules = engine.getRulesForScanner('ops');
     const qualityRules = engine.getRulesForScanner('quality');
 
     expect(securityRules.length).toBeGreaterThan(0);
+    expect(opsRules.length).toBeGreaterThan(0);
     expect(qualityRules.length).toBeGreaterThan(0);
 
     expect(securityRules.some(r => r.id === 'security/sql-injection')).toBe(true);
+    expect(opsRules.some(r => r.id === 'ops/unbounded-query')).toBe(true);
     expect(qualityRules.some(r => r.id === 'quality/empty-catch')).toBe(true);
   });
 

@@ -1,7 +1,8 @@
+import { resolve } from 'node:path';
 import type { Finding, Severity } from '../../types/finding.js';
 import type { ScanFileContext, IScanner } from '../../types/scanner.js';
 import type { DeepScanConfig } from '../../types/config.js';
-import { parseDependencies, type DependencyInfo } from './parsers/package-parser.js';
+import { parseDependencies, findCoveringLockfile, type DependencyInfo } from './parsers/package-parser.js';
 import { queryVulnerabilities, type VulnerabilityMatch } from './vulnerability-db.js';
 import { createHash } from 'node:crypto';
 
@@ -27,6 +28,12 @@ export class CVEScanner implements IScanner {
     if (!content) return findings;
 
     try {
+      // Skip manifests covered by a lockfile that is already scanned in this run
+      const coveringLock = findCoveringLockfile(filePath);
+      if (coveringLock && context.discoveredLockFiles?.has(resolve(coveringLock.lockPath).toLowerCase())) {
+        return findings;
+      }
+
       // Parse dependencies from manifest file
       const dependencies = parseDependencies(content, filePath);
 
@@ -83,7 +90,12 @@ export class CVEScanner implements IScanner {
           references: refs,
           metadata: {
             fingerprint,
-            tags: ['cve', 'dependency', vuln.ecosystem],
+            tags: [
+              'cve',
+              'dependency',
+              vuln.ecosystem,
+              ...(vuln.isDirect === true ? ['direct'] : vuln.isDirect === false ? ['transitive'] : []),
+            ],
           },
         });
       }

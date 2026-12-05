@@ -20,7 +20,7 @@ const DEFAULT_THRESHOLDS: QualityThresholds = {
 
 // ─── Regex Patterns for Decision Points ────────────────────────────────────
 
-/** Decision point patterns that increase cyclomatic complexity */
+/** Decision point patterns for brace-delimited languages */
 const DECISION_POINT_PATTERNS: RegExp[] = [
   /\bif\s*\(/,                      // if statements
   /\belse\s+if\s*\(/,              // else if
@@ -34,6 +34,17 @@ const DECISION_POINT_PATTERNS: RegExp[] = [
   /&&(?!=)/,                         // logical AND
   /\|\|(?!=)/,                       // logical OR
   /\?\?/,                           // nullish coalescing
+];
+
+/** Decision point patterns for Python */
+const PYTHON_DECISION_PATTERNS: RegExp[] = [
+  /\bif\b/,
+  /\belif\b/,
+  /\bfor\b/,
+  /\bwhile\b/,
+  /\bexcept\b/,
+  /\band\b/,
+  /\bor\b/,
 ];
 
 /** Keywords that look like `keyword(...) {` but are control-flow statements, not function declarations */
@@ -50,7 +61,7 @@ const FUNCTION_PATTERNS: RegExp[] = [
   /(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?\w+\s*=>/,
   /(?:public|private|protected|static|async)\s+\w+\s*\([^)]*\)\s*(?::\s*\w+[<\[\]>|&\s]*)?\s*\{/,
   /\w+\s*\([^)]*\)\s*\{/,  // method shorthand
-  /def\s+\w+\s*\(/,          // Python function def
+  /^(?:async\s+)?def\s+\w+\s*\(/, // Python function def / async def
 ];
 
 // ─── Nesting Depth Tracking ───────────────────────────────────────────────
@@ -61,18 +72,20 @@ interface NestingInfo {
 }
 
 /**
- * Track nesting depth throughout the file.
+ * Track control-flow / callback nesting depth throughout the file,
+ * ignoring object literal / config braces so returned objects do not inflate depth.
  * Theo dõi độ sâu lồng nhau trong tệp, loại bỏ nhiễu từ JSX, Template literals và Object literals
  */
 function calculateNestingDepths(lines: string[], filePath?: string): NestingInfo[] {
   const results: NestingInfo[] = [];
-  let currentDepth = 0;
+  let blockDepth = 0;
+  const braceKindStack: Array<'block' | 'object'> = [];
   let inMultiLineComment = false;
 
   const isMarkupFile = filePath && /\.(?:jsx|tsx|vue|svelte|blade\.php|html)$/i.test(filePath);
 
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
+    const line = lines[i].trim();
 
     // Track multi-line comments
     if (line.includes('/*') && !line.includes('*/')) {
@@ -80,11 +93,11 @@ function calculateNestingDepths(lines: string[], filePath?: string): NestingInfo
     }
     if (line.includes('*/')) {
       inMultiLineComment = false;
-      results.push({ line: i + 1, depth: currentDepth });
+      results.push({ line: i + 1, depth: blockDepth });
       continue;
     }
     if (inMultiLineComment || line.startsWith('//') || line.startsWith('#') || line.startsWith('*') || line.startsWith('<!--')) {
-      results.push({ line: i + 1, depth: currentDepth });
+      results.push({ line: i + 1, depth: blockDepth });
       continue;
     }
 
@@ -111,15 +124,31 @@ function calculateNestingDepths(lines: string[], filePath?: string): NestingInfo
     // Strip single-line object literals { a: 1, b: 2 } to avoid false block depth
     cleanLine = cleanLine.replace(/\{[^{}]*\}/g, '');
 
-    // Count remaining braces
-    const openBraces = (cleanLine.match(/\{/g) || []).length;
-    const closeBraces = (cleanLine.match(/\}/g) || []).length;
+    let lineBlockOpens = 0;
+    for (let k = 0; k < cleanLine.length; k++) {
+      const ch = cleanLine[k];
+      if (ch === '{') {
+        const beforeBrace = cleanLine.slice(0, k).trimEnd();
+        const isObjectLiteral =
+          beforeBrace === '' ||
+          /(?:return|export\s+default|[:=,(\[])$/.test(beforeBrace) && !/=>$/.test(beforeBrace);
+        if (isObjectLiteral) {
+          braceKindStack.push('object');
+        } else {
+          braceKindStack.push('block');
+          blockDepth++;
+          lineBlockOpens++;
+        }
+      } else if (ch === '}') {
+        const popped = braceKindStack.pop();
+        if (popped === 'block') {
+          blockDepth = Math.max(0, blockDepth - 1);
+        }
+      }
+    }
 
-    // Depth before processing this line (for accurate reporting)
-    results.push({ line: i + 1, depth: currentDepth + openBraces });
-
-    currentDepth += openBraces - closeBraces;
-    if (currentDepth < 0) currentDepth = 0;
+    // Report depth at start of this line's introduced block
+    results.push({ line: i + 1, depth: lineBlockOpens > 0 ? blockDepth : blockDepth });
   }
 
   return results;
@@ -136,11 +165,64 @@ interface FunctionInfo {
 }
 
 /**
+ * Find the end line index of a Python function purely via indentation & docstring tracking
+ * (never counting dict/f-string braces `{` / `}`).
+ */
+function findPythonFunctionEnd(lines: string[], startIdx: number): { sigEndIdx: number; endIdx: number } {
+  const baseIndent = lines[startIdx].length - lines[startIdx].trimStart().length;
+
+  // Advance past multi-line signature parameters `def foo(\n ...\n) -> X:`
+  let parenDepth = 0;
+  let sigEndIdx = startIdx;
+  for (let k = startIdx; k < Math.min(lines.length, startIdx + 40); k++) {
+    const clean = lines[k].replace(/#.*$/, '');
+    for (const ch of clean) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    }
+    sigEndIdx = k;
+    if (parenDepth <= 0 && /:\s*$/.test(clean.trim())) {
+      break;
+    }
+  }
+
+  let endIdx = sigEndIdx;
+  let pyDocDelim: '"""' | "'''" | null = null;
+
+  for (let j = sigEndIdx + 1; j < lines.length; j++) {
+    const raw = lines[j];
+    const trimmed = raw.trim();
+
+    if (pyDocDelim) {
+      endIdx = j;
+      if (trimmed.includes(pyDocDelim)) pyDocDelim = null;
+      continue;
+    }
+
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+
+    const indent = raw.length - raw.trimStart().length;
+    if (indent <= baseIndent) break;
+
+    endIdx = j;
+    if (/^[rRuUbBfF]{0,2}(?:"""|''')/.test(trimmed)) {
+      const delim = trimmed.includes('"""') ? '"""' : "'''";
+      if (trimmed.split(delim).length - 1 === 1) {
+        pyDocDelim = delim;
+      }
+    }
+  }
+
+  return { sigEndIdx, endIdx };
+}
+
+/**
  * Extract functions and calculate their complexity.
  * Trích xuất hàm và tính độ phức tạp cyclomatic
  */
-function extractFunctions(lines: string[]): FunctionInfo[] {
+function extractFunctions(lines: string[], language?: string): FunctionInfo[] {
   const functions: FunctionInfo[] = [];
+  const isPythonFile = language === 'python';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -151,64 +233,71 @@ function extractFunctions(lines: string[]): FunctionInfo[] {
       continue;
     }
 
+    const isPythonDef = isPythonFile && /^(?:async\s+)?def\s+(\w+)\s*\(/.test(trimmed);
+
     // Check if this line starts a function
     let funcName = '';
-    for (const pattern of FUNCTION_PATTERNS) {
-      const match = pattern.exec(trimmed);
-      if (match) {
-        // Try to extract function name
-        const nameMatch = trimmed.match(/(?:function\s+(\w+)|(?:const|let|var)\s+(\w+)\s*=|(\w+)\s*\(|def\s+(\w+))/);
-        funcName = nameMatch?.[1] || nameMatch?.[2] || nameMatch?.[3] || nameMatch?.[4] || 'anonymous';
-        break;
+    if (isPythonDef) {
+      const pyMatch = trimmed.match(/^(?:async\s+)?def\s+(\w+)\s*\(/);
+      funcName = pyMatch?.[1] ?? '';
+    } else {
+      for (const pattern of FUNCTION_PATTERNS) {
+        const match = pattern.exec(trimmed);
+        if (match) {
+          const nameMatch = trimmed.match(/(?:function\s+(\w+)|(?:const|let|var)\s+(\w+)\s*=|(?:async\s+)?def\s+(\w+)|(\w+)\s*\()/);
+          funcName = nameMatch?.[1] || nameMatch?.[2] || nameMatch?.[3] || nameMatch?.[4] || 'anonymous';
+          break;
+        }
       }
     }
 
     if (!funcName || NON_FUNCTION_KEYWORDS.has(funcName)) continue;
 
-    // Find the end of the function by tracking braces
-    let braceCount = 0;
-    let startedBody = false;
     let endLine = i;
 
-    for (let j = i; j < lines.length; j++) {
-      const currentLine = lines[j];
-      for (const ch of currentLine) {
-        if (ch === '{') {
-          braceCount++;
-          startedBody = true;
-        } else if (ch === '}') {
-          braceCount--;
-        }
-      }
-      if (startedBody && braceCount <= 0) {
-        endLine = j;
-        break;
-      }
-      // Safety: don't look beyond 500 lines
-      if (j - i > 500) {
-        endLine = j;
-        break;
-      }
-    }
+    if (isPythonDef || /^(?:async\s+)?def\s+/.test(trimmed)) {
+      const bounds = findPythonFunctionEnd(lines, i);
+      endLine = bounds.endIdx;
+    } else {
+      // Find the end of brace-delimited function by stripping strings/comments before counting braces
+      let braceCount = 0;
+      let startedBody = false;
 
-    // For Python (indentation-based), estimate end by looking at indentation
-    if (!startedBody && trimmed.startsWith('def ')) {
-      const baseIndent = line.length - line.trimStart().length;
-      endLine = i;
-      for (let j = i + 1; j < lines.length; j++) {
-        const jLine = lines[j];
-        if (jLine.trim() === '') continue;
-        const jIndent = jLine.length - jLine.trimStart().length;
-        if (jIndent <= baseIndent && jLine.trim() !== '') break;
-        endLine = j;
+      for (let j = i; j < lines.length; j++) {
+        const cleaned = lines[j]
+          .replace(/\/\/.*$/, '')
+          .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+          .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+          .replace(/`(?:[^`\\]|\\.)*`/g, '``');
+        for (const ch of cleaned) {
+          if (ch === '{') {
+            braceCount++;
+            startedBody = true;
+          } else if (ch === '}') {
+            braceCount--;
+          }
+        }
+        if (startedBody && braceCount <= 0) {
+          endLine = j;
+          break;
+        }
+        // Safety: don't look beyond 500 lines
+        if (j - i > 500) {
+          endLine = j;
+          break;
+        }
       }
     }
 
     // Calculate cyclomatic complexity for this function
     let complexity = 1; // Base complexity
+    const patterns = isPythonDef || /^(?:async\s+)?def\s+/.test(trimmed) ? PYTHON_DECISION_PATTERNS : DECISION_POINT_PATTERNS;
     for (let j = i; j <= endLine; j++) {
-      const funcLine = lines[j];
-      for (const dpPattern of DECISION_POINT_PATTERNS) {
+      const funcLine = lines[j]
+        .replace(isPythonFile ? /#.*$/ : /\/\/.*$/, '')
+        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        .replace(/'(?:[^'\\]|\\.)*'/g, "''");
+      for (const dpPattern of patterns) {
         const dpMatches = funcLine.match(new RegExp(dpPattern.source, 'g'));
         if (dpMatches) {
           complexity += dpMatches.length;
@@ -236,15 +325,20 @@ function extractFunctions(lines: string[]): FunctionInfo[] {
  */
 export function analyzeComplexity(context: ScanFileContext): Finding[] {
   const findings: Finding[] = [];
-  const { content, filePath, config } = context;
+  const { content, filePath, language, config } = context;
 
   if (content.length < 10) return findings;
+
+  // Skip test/spec/fixture files for complexity metrics
+  if (/(?:^|[\\/])(?:tests?|__tests__|specs?|fixtures?|mocks?)[\\/]|(?:\.(?:test|spec)\.|(?:^|[\\/])test_)/i.test(filePath)) {
+    return findings;
+  }
 
   const thresholds = config?.scanners?.quality?.thresholds ?? DEFAULT_THRESHOLDS;
   const lines = content.split('\n');
 
   // Extract functions and analyze complexity
-  const functions = extractFunctions(lines);
+  const functions = extractFunctions(lines, language);
 
   for (const func of functions) {
     // Check cyclomatic complexity
