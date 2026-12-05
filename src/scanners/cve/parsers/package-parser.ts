@@ -48,7 +48,9 @@ const MANIFEST_LOCKFILE_MAP: Record<string, string[]> = {
  * Locate the lockfile covering a manifest (checking sibling directory and walking up
  * workspace/monorepo parent directories up to 4 levels).
  */
-export function findCoveringLockfile(manifestPath: string): { lockPath: string; lockType: string } | null {
+export function findCoveringLockfile(
+  manifestPath: string,
+): { lockPath: string; lockType: string; isParent: boolean } | null {
   if (!manifestPath) return null;
   const manifestName = basename(manifestPath).toLowerCase();
   const candidates = MANIFEST_LOCKFILE_MAP[manifestName];
@@ -62,7 +64,7 @@ export function findCoveringLockfile(manifestPath: string): { lockPath: string; 
     for (const candidate of candidates) {
       const lockPath = join(currentDir, candidate);
       if (existsSync(lockPath)) {
-        return { lockPath, lockType: candidate.toLowerCase() };
+        return { lockPath, lockType: candidate.toLowerCase(), isParent: level > 0 };
       }
     }
     if (existsSync(join(currentDir, '.git'))) {
@@ -74,6 +76,23 @@ export function findCoveringLockfile(manifestPath: string): { lockPath: string; 
   }
 
   return null;
+}
+
+/**
+ * Return true if dir configures an npm/pnpm workspace monorepo root.
+ */
+function isNpmWorkspaceRoot(dir: string): boolean {
+  if (existsSync(join(dir, 'pnpm-workspace.yaml'))) {
+    return true;
+  }
+  const rootPkgPath = join(dir, 'package.json');
+  if (!existsSync(rootPkgPath)) return false;
+  try {
+    const pkg = JSON.parse(readFileSync(rootPkgPath, 'utf-8'));
+    return Boolean(pkg && typeof pkg === 'object' && pkg.workspaces);
+  } catch {
+    return false;
+  }
 }
 
 function loadLockfileMap(
@@ -170,6 +189,14 @@ export function parseDependencies(content: string, filePath: string): Dependency
  */
 function parsePackageJson(content: string, filePath?: string): DependencyInfo[] {
   const deps: DependencyInfo[] = [];
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(content);
+  } catch {
+    return deps;
+  }
+  if (!pkg || typeof pkg !== 'object') return deps;
+
   let hasLockfile = false;
   let lockedVersions = new Map<string, string>();
   let lockDeps: DependencyInfo[] = [];
@@ -177,10 +204,30 @@ function parsePackageJson(content: string, filePath?: string): DependencyInfo[] 
   if (filePath) {
     const coveringLock = findCoveringLockfile(filePath);
     if (coveringLock) {
-      hasLockfile = true;
       const loaded = loadLockfileMap(coveringLock.lockPath, 'npm');
-      lockedVersions = loaded.lockedVersions;
-      lockDeps = loaded.lockDeps;
+      const declaredNames: string[] = [];
+      for (const section of ['dependencies', 'devDependencies'] as const) {
+        const entries = pkg[section];
+        if (entries && typeof entries === 'object') {
+          declaredNames.push(...Object.keys(entries as Record<string, unknown>));
+        }
+      }
+      const matchedCount = declaredNames.filter(name =>
+        loaded.lockedVersions.has(normalizePkgName(name, 'npm')),
+      ).length;
+
+      // Only apply an ancestor lockfile when the parent configures workspaces or shares declared deps
+      const applies =
+        !coveringLock.isParent ||
+        declaredNames.length === 0 ||
+        matchedCount > 0 ||
+        isNpmWorkspaceRoot(dirname(coveringLock.lockPath));
+
+      if (applies) {
+        hasLockfile = true;
+        lockedVersions = loaded.lockedVersions;
+        lockDeps = loaded.lockDeps;
+      }
     }
   }
 
@@ -194,37 +241,31 @@ function parsePackageJson(content: string, filePath?: string): DependencyInfo[] 
     }
   };
 
-  try {
-    const pkg = JSON.parse(content);
-
-    for (const [section, isDev] of [['dependencies', false], ['devDependencies', true]] as const) {
-      const entries = pkg[section];
-      if (!entries || typeof entries !== 'object') continue;
-      for (const [name, version] of Object.entries(entries)) {
-        if (hasLockfile) {
-          const locked = lockedVersions.get(normalizePkgName(name, 'npm'));
-          if (locked) {
-            addDep({ name, version: locked, ecosystem: 'npm', isDev, isDirect: true });
-          }
-          // When covered by a lockfile, NEVER fall back to minimum range (e.g. ^1.0.0)
-        } else {
-          const cleaned = cleanVersion(String(version));
-          if (isValidResolvedVersion(cleaned)) {
-            addDep({ name, version: cleaned, ecosystem: 'npm', isDev, isDirect: true });
-          }
+  for (const [section, isDev] of [['dependencies', false], ['devDependencies', true]] as const) {
+    const entries = pkg[section];
+    if (!entries || typeof entries !== 'object') continue;
+    for (const [name, version] of Object.entries(entries as Record<string, unknown>)) {
+      if (hasLockfile) {
+        const locked = lockedVersions.get(normalizePkgName(name, 'npm'));
+        if (locked) {
+          addDep({ name, version: locked, ecosystem: 'npm', isDev, isDirect: true });
+        }
+        // When covered by a lockfile, NEVER fall back to minimum range (e.g. ^1.0.0)
+      } else {
+        const cleaned = cleanVersion(String(version));
+        if (isValidResolvedVersion(cleaned)) {
+          addDep({ name, version: cleaned, ecosystem: 'npm', isDev, isDirect: true });
         }
       }
     }
+  }
 
-    if (hasLockfile) {
-      for (const td of lockDeps) {
-        if (!td.isDev) {
-          addDep({ ...td, isDirect: td.isDirect ?? false });
-        }
+  if (hasLockfile) {
+    for (const td of lockDeps) {
+      if (!td.isDev) {
+        addDep({ ...td, isDirect: td.isDirect ?? false });
       }
     }
-  } catch {
-    // Invalid JSON
   }
   return deps;
 }

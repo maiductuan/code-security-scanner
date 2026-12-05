@@ -1109,6 +1109,38 @@ dependencies = [
         rmSync(root, { recursive: true, force: true });
       }
     });
+
+    it('should not let an unrelated non-workspace parent lockfile override independent nested package.json manifests', () => {
+      const root = mkdtempSync(join(tmpdir(), 'deepscan-nonws-'));
+      try {
+        const exampleAppDir = join(root, 'examples', 'app');
+        mkdirSync(exampleAppDir, { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'root-tool', version: '1.0.0' }));
+        writeFileSync(
+          join(root, 'package-lock.json'),
+          JSON.stringify({
+            lockfileVersion: 3,
+            packages: {
+              '': { name: 'root-tool' },
+              'node_modules/chalk': { version: '5.3.0' },
+            },
+          }),
+        );
+
+        const appPkgContent = JSON.stringify({
+          name: 'example-app',
+          dependencies: { axios: '^0.21.1' },
+        });
+        const appPkgPath = join(exampleAppDir, 'package.json');
+        writeFileSync(appPkgPath, appPkgContent);
+
+        const appDeps = parseDependencies(appPkgContent, appPkgPath);
+        expect(appDeps.some(d => d.name === 'axios' && d.version === '0.21.1')).toBe(true);
+        expect(appDeps.some(d => d.name === 'chalk')).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('Round 11 P0-P2 Upgrades: Version, Baseline, Extra Lockfiles, IaC & Parallel AIValidator', () => {

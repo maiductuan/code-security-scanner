@@ -8,7 +8,7 @@ const OutputFormatSchema = z.enum(['json', 'csv', 'html', 'sarif', 'console']);
 const SecurityScannerSchema = z.object({
   enabled: z.boolean().default(true),
   severity: z.array(SeveritySchema).default(['critical', 'high', 'medium', 'low']),
-}).default({});
+}).prefault({});
 
 const QualityThresholdsSchema = z.object({
   maxComplexity: z.number().min(1).default(15),
@@ -17,36 +17,36 @@ const QualityThresholdsSchema = z.object({
   maxFunctionLength: z.number().min(5).default(50),
   maxNestingDepth: z.number().min(1).default(4),
   minCommentRatio: z.number().min(0).max(1).default(0.02),
-}).default({});
+}).prefault({});
 
 const QualityScannerSchema = z.object({
   enabled: z.boolean().default(false),
   thresholds: QualityThresholdsSchema,
-}).default({});
+}).prefault({});
 
 const CVEScannerSchema = z.object({
   enabled: z.boolean().default(false),
   sources: z.array(z.string()).default(['osv']),
   failOnSeverity: SeveritySchema.optional(),
-}).default({});
+}).prefault({});
 
 const OpsScannerSchema = z.object({
   enabled: z.boolean().default(true),
   severity: z.array(SeveritySchema).default(['critical', 'high', 'medium', 'low']),
-}).default({});
+}).prefault({});
 
 const ScannersSchema = z.object({
   security: SecurityScannerSchema,
   quality: QualityScannerSchema,
   cve: CVEScannerSchema,
   ops: OpsScannerSchema,
-}).default({});
+}).prefault({});
 
 const RulesSchema = z.object({
   include: z.array(z.string()).default(['*']),
   exclude: z.array(z.string()).default([]),
   custom: z.array(z.string()).default([]),
-}).default({});
+}).prefault({});
 
 const PathsSchema = z.object({
   include: z.array(z.string()).default(['**/*']),
@@ -55,14 +55,14 @@ const PathsSchema = z.object({
     '**/node_modules/**', '**/.git/**', '**/vendor/**', '**/dist/**', '**/build/**', '**/.venv/**', '**/venv/**', '**/.next/**', '**/.nuxt/**', '**/.output/**', '**/target/**',
     '**/*.min.js', '**/*.min.css', '**/*.bundle.js', '**/*.chunk.js', '**/*.map',
   ]),
-}).default({});
+}).prefault({});
 
 const OutputSchema = z.object({
   format: OutputFormatSchema.default('console'),
   file: z.string().optional(),
   verbose: z.boolean().default(false),
   colors: z.boolean().default(true),
-}).default({});
+}).prefault({});
 
 const AISchema = z.object({
   enabled: z.boolean().default(false),
@@ -72,13 +72,13 @@ const AISchema = z.object({
   baseUrl: z.string().optional(),
   maxFindings: z.number().min(1).default(20),
   temperature: z.number().min(0).max(2).default(0.1),
-}).default({});
+}).prefault({});
 
 const ContextSchema = z.object({
   projectType: z.enum(['web', 'api', 'library', 'mobile', 'cli', 'auto']).default('auto'),
   frameworks: z.array(z.string()).default([]),
   sensitivePatterns: z.array(z.string()).default([]),
-}).default({});
+}).prefault({});
 
 /** Main configuration schema */
 export const DeepScanConfigSchema = z.object({

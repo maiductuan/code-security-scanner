@@ -66,7 +66,7 @@ inputs:
   node-version:
     description: 'Node.js version to use for running DeepScan'
     required: false
-    default: '20'
+    default: '22'
 
 outputs:
   report-path:
