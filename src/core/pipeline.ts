@@ -162,6 +162,14 @@ export class ScanPipeline {
     const content = readFileContent(file.path);
     if (!content) return;
 
+    // Qt Linguist translation files use the .ts extension but are XML, not TypeScript
+    if (
+      file.language === 'typescript' &&
+      /^\s*(?:<\?xml\b|<!DOCTYPE\s+TS\b|<TS\b)/i.test(content.slice(0, 256))
+    ) {
+      return;
+    }
+
     // Check cache hit
     const contentHash = ScanCache.hashContent(content);
     const cached = this.cache?.get(file.relativePath, contentHash);
@@ -213,10 +221,11 @@ export class ScanPipeline {
           if (!file.isDependencyFile || file.isVendorFile) continue;
         }
 
-        // Security, Ops, and Quality scanners skip lock files, vendor/bundle files, and minified files
-        // These produce massive false positives with no real security, operational, or code quality value
+        // Security, Ops, and Quality scanners skip lock files, vendor/bundle files, minified files, and code unit test files
+        // (standalone cert/config files like .pem/.key/.env inside test dirs are still scanned)
         if (scanner.type === 'security' || scanner.type === 'ops' || scanner.type === 'quality') {
           if (file.isLockFile || file.isVendorFile || file.isMinified || file.language === 'unknown') continue;
+          if (file.isTestFile && file.language !== 'config') continue;
         }
 
         // Ops and Quality scanners only run on source code languages (not standalone cert/config/IaC files, HTML templates, or >250KB amalgamated files)

@@ -17,6 +17,7 @@ import { analyzeDuplication } from '../../src/scanners/quality/analyzers/duplica
 import { SecurityScanner } from '../../src/scanners/security/index.js';
 import { CVEScanner } from '../../src/scanners/cve/index.js';
 import { RuleEngine } from '../../src/rules/rule-engine.js';
+import { ScanPipeline } from '../../src/core/pipeline.js';
 import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import { DeepScanConfigSchema } from '../../src/config/schema.js';
 import { analyzeTaintFlow } from '../../src/core/taint-tracker.js';
@@ -1349,6 +1350,208 @@ CMD ["node", "dist/index.js"]
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+  });
+
+  describe('Round 9 Real-World VibeOwl False Positive Elimination', () => {
+    it('should not flag typeof password === "string" validation checks (SEC-AUTH-001) while flagging hardcoded password comparisons', () => {
+      const safeRoute = `
+export async function POST(req: Request) {
+  const body = await req.json();
+  const password = typeof body.password === "string" ? body.password : "";
+  const inputType = field.type === "password";
+  return { ok: Boolean(password), inputType };
+}
+`;
+      const safeFindings = analyzeAuth({
+        content: safeRoute,
+        filePath: 'app/api/auth/login/route.ts',
+        language: 'typescript',
+        rules: [],
+      });
+      expect(safeFindings.filter(f => f.ruleId === 'SEC-AUTH-001')).toHaveLength(0);
+
+      const unsafeRoute = `
+function verifyAdmin(password: string) {
+  if (password === "admin123") return true;
+  return false;
+}
+`;
+      const unsafeFindings = analyzeAuth({
+        content: unsafeRoute,
+        filePath: 'app/api/auth/login/route.ts',
+        language: 'typescript',
+        rules: [],
+      });
+      expect(unsafeFindings.some(f => f.ruleId === 'SEC-AUTH-001')).toBe(true);
+    });
+
+    it('should not flag /tmp/ paths in Dockerfiles (SEC-FILE-003) while still flagging runtime /tmp writes in app code', () => {
+      const dockerfile = `FROM python:3.11-slim
+RUN mkdir -p /tmp/gl-raw && chmod 755 /tmp/gl-raw
+WORKDIR /app
+`;
+      const dockerFindings = analyzeFileOps({
+        content: dockerfile,
+        filePath: 'services/scanner-worker/Dockerfile',
+        language: 'dockerfile',
+        rules: [],
+      });
+      expect(dockerFindings.filter(f => f.ruleId === 'SEC-FILE-003')).toHaveLength(0);
+
+      const runtimeCode = `import fs from 'node:fs';
+export function dump(data: string) {
+  fs.writeFileSync('/tmp/dump.json', data);
+}
+`;
+      const runtimeFindings = analyzeFileOps({
+        content: runtimeCode,
+        filePath: 'src/app.ts',
+        language: 'typescript',
+        rules: [],
+      });
+      expect(runtimeFindings.some(f => f.ruleId === 'SEC-FILE-003')).toBe(true);
+    });
+
+    it('should not flag dev-only demo login credentials gated by ENABLE_DEV_LOGIN while still flagging real DB passwords', () => {
+      const devView = `
+export function LoginView() {
+  const showDevLogin = import.meta.env.VITE_ENABLE_DEV_LOGIN === 'true';
+  return showDevLogin ? <button onClick={() => fillDemo('admin@local', 'Password123!')}>Demo</button> : null;
+}
+`;
+      const devAuth = `
+export function getDevCredentials() {
+  if (process.env.ENABLE_DEV_LOGIN !== 'true') return null;
+  const password = "Password123!";
+  return { email: 'dev@example.com', password };
+}
+`;
+      expect(analyzeSecrets({ content: devView, filePath: 'src/views/LoginView.tsx', language: 'typescript', rules: [] })).toHaveLength(0);
+      expect(analyzeSecrets({ content: devAuth, filePath: 'src/lib/auth.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      const realDb = `const dbConfig = { host: 'db.prod', user: 'app', password: 'SuperSecretPassword123!' };`;
+      const realFindings = analyzeSecrets({ content: realDb, filePath: 'src/config/db.ts', language: 'typescript', rules: [] });
+      expect(realFindings.some(f => f.ruleId === 'SEC-SEC-001')).toBe(true);
+    });
+
+    it('should skip code unit test files (shared.test.ts, test_scanner.py) in ScanPipeline while scanning production source files', async () => {
+      const tmpDir = mkdtempSync(join(tmpdir(), 'deepscan-test-skip-'));
+      try {
+        mkdirSync(join(tmpDir, 'src'), { recursive: true });
+        mkdirSync(join(tmpDir, 'tests'), { recursive: true });
+
+        writeFileSync(
+          join(tmpDir, 'tests', 'shared.test.ts'),
+          `const mockKey = "sk_live_test1234567890abcdef";\nconst p = typeof body.password === "string" ? body.password : "";\n`,
+          'utf-8',
+        );
+        writeFileSync(
+          join(tmpDir, 'tests', 'test_scanner.py'),
+          `import requests\ndef test_ssrf():\n    url = request.args.get("url")\n    return requests.get(url)\n`,
+          'utf-8',
+        );
+        writeFileSync(
+          join(tmpDir, 'src', 'app.ts'),
+          `import { exec } from 'node:child_process';\nexport function ping(req: any) { return exec('ping -c 1 ' + req.query.host); }\n`,
+          'utf-8',
+        );
+
+        const cfg = DeepScanConfigSchema.parse({
+          cache: false,
+          scanners: {
+            security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
+            ops: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
+            quality: { enabled: false },
+            cve: { enabled: false },
+          },
+        });
+
+        const pipeline = new ScanPipeline(cfg);
+        pipeline.addScanner(new SecurityScanner());
+        const result = await pipeline.run({ config: cfg, targetPath: tmpDir });
+
+        expect(result.findings.some(f => f.location.file.includes('shared.test.ts'))).toBe(false);
+        expect(result.findings.some(f => f.location.file.includes('test_scanner.py'))).toBe(false);
+        expect(result.findings.some(f => f.location.file.includes('app.ts'))).toBe(true);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Round 12 Corpus Audit Systemic FP Elimination', () => {
+    it('should skip Qt XML .ts translation files in ScanPipeline', async () => {
+      const tmpDir = mkdtempSync(join(tmpdir(), 'deepscan-qt-ts-'));
+      try {
+        mkdirSync(join(tmpDir, 'translations'), { recursive: true });
+        writeFileSync(
+          join(tmpDir, 'translations', 'subsurface_bg_BG.ts'),
+          `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n<TS version="2.1">\n<context>\n  <location filename="../profile-widget/diveeventitem.cpp" line="144"/>\n</context>\n</TS>\n`,
+          'utf-8',
+        );
+
+        const cfg = DeepScanConfigSchema.parse({
+          cache: false,
+          scanners: {
+            security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
+            ops: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
+            quality: { enabled: false },
+            cve: { enabled: false },
+          },
+        });
+        const pipeline = new ScanPipeline(cfg);
+        pipeline.addScanner(new SecurityScanner());
+        const result = await pipeline.run({ config: cfg, targetPath: tmpDir });
+        expect(result.findings).toHaveLength(0);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('should not flag XML location ../ paths in SEC-FILE-001', () => {
+      const xmlLine = `<location filename="../profile-widget/diveeventitem.cpp" line="144"/>`;
+      expect(analyzeFileOps({ content: xmlLine, filePath: 'subsurface_bg_BG.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+    });
+
+    it('should skip Handlebars triple-stash rule on Python f-strings while flagging real Handlebars HTML', () => {
+      const pyFstring = `description = f"Swap path placeholder {{{obj}}} with another id."`;
+      expect(analyzeXSS({ content: pyFstring, filePath: 'planner/deterministic.py', language: 'python', rules: [] })).toHaveLength(0);
+
+      const hbs = `<div class="bio">{{{ userInput }}}</div>`;
+      expect(analyzeXSS({ content: hbs, filePath: 'views/profile.hbs', language: 'html', rules: [] }).some(f => f.ruleId === 'SEC-XSS-001')).toBe(true);
+    });
+
+    it('should not run duplicate built-in security/* YAML regexes on string literals and still flag res.cookie httpOnly: false via SEC-AUTH-003', async () => {
+      const engine = new RuleEngine();
+      engine.loadBuiltInRules();
+      const scanner = new SecurityScanner();
+      await scanner.initialize(DEFAULT_CONFIG);
+
+      const trackerSnippet = `
+export function checkSink(sinkCall: string, line: string) {
+  if (sinkCall === 'eval' || sinkCall.startsWith('eval(')) {
+    return /\\beval\\s*\\(/.test(line);
+  }
+  return false;
+}
+`;
+      const trackerFindings = await scanner.scanFile({
+        filePath: 'src/core/taint-tracker.ts',
+        content: trackerSnippet,
+        language: 'typescript',
+        rules: engine.getRulesForLanguage('typescript'),
+      });
+      expect(trackerFindings.some(f => f.ruleId === 'security/code-injection')).toBe(false);
+
+      const cookieCode = `res.cookie('auth_token', token, { httpOnly: false });`;
+      const cookieFindings = analyzeAuth({
+        filePath: 'controllers/authController.js',
+        content: cookieCode,
+        language: 'javascript',
+        rules: [],
+      });
+      expect(cookieFindings.some(f => f.ruleId === 'SEC-AUTH-003')).toBe(true);
     });
   });
 });

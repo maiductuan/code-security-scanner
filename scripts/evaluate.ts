@@ -341,6 +341,22 @@ const EXPECTED_VULNERABILITIES: ExpectedVulnerability[] = [
     line: 10,
     category: "oom-memory",
     description: "Unbounded Spring Data repository.findAll() without Pageable"
+  },
+  {
+    id: "node-db-io-in-transaction",
+    language: "javascript",
+    file: "node-backend/controllers/paymentController.js",
+    line: 8,
+    category: "db-operations",
+    description: "External fetch() HTTP I/O executed inside prisma.$transaction"
+  },
+  {
+    id: "node-db-missing-rollback",
+    language: "javascript",
+    file: "node-backend/controllers/paymentController.js",
+    line: 36,
+    category: "db-operations",
+    description: "Manual BEGIN transaction missing ROLLBACK handler"
   }
 ];
 

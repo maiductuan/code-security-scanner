@@ -118,7 +118,7 @@ const MINIFIED_PATTERN = /\.(?:min|bundle|chunk)\.(?:js|css)$/i;
 
 /** Test file/directory patterns */
 const TEST_PATH_PATTERN = /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?)[\\/]/i;
-const TEST_FILE_PATTERN = /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|^(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec))\.(?:[cm]?[jt]sx?|py|go|rb|php|java)$)/i;
+const TEST_FILE_PATTERN = /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|^(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec))\.(?:[cm]?[jt]sx?|py|go|rb|php|java|kt|kts|swift|cs|rs)$)/i;
 
 function classifyFile(relPath: string, name: string): {
   isLockFile: boolean;

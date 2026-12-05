@@ -403,6 +403,11 @@ export function analyzeXSS(context: ScanFileContext): Finding[] {
         continue;
       }
 
+      // Skip Handlebars triple-stash {{{ ... }}} on Python where {{{obj}}} is a formatted f-string brace escape
+      if (context.language === 'python' && pattern.message.includes('Handlebars')) {
+        continue;
+      }
+
       // Skip Python reflected-xss HTML return patterns in local CLI/build scripts that do not use a web framework
       if (pattern.subcategory === 'reflected-xss' && filePath.toLowerCase().endsWith('.py')) {
         const hasPythonWebFramework = /\b(?:flask|fastapi|django|bottle|tornado|aiohttp|starlette|sanic|falcon|pyramid|cherrypy|webapp2|HttpResponse|HTMLResponse|render_template|@app\.|@router\.|@bp\.|request\.)\b/i.test(content);

@@ -97,7 +97,7 @@ const AUTH_PATTERNS: AuthPattern[] = [
 
   // ── Insecure session configuration ──
   {
-    regex: /(?:session|cookie)\s*(?::\s*\{[^}]*|\.)\s*(?:secure\s*[:=]\s*false)/i,
+    regex: /(?:session|cookie)\s*(?:\([^)]*\{[^}]*|:\s*\{[^}]*|\.)\s*(?:secure\s*[:=]\s*false)/i,
     message: 'Session cookie Secure flag set to false – cookie sent over HTTP',
     severity: 'high',
     confidence: 'high',
@@ -106,7 +106,7 @@ const AUTH_PATTERNS: AuthPattern[] = [
     cwe: ['CWE-614'],
   },
   {
-    regex: /(?:session|cookie)\s*(?::\s*\{[^}]*|\.)\s*(?:httpOnly\s*[:=]\s*false)/i,
+    regex: /(?:session|cookie)\s*(?:\([^)]*\{[^}]*|:\s*\{[^}]*|\.)\s*(?:httpOnly\s*[:=]\s*false)/i,
     message: 'Session cookie HttpOnly flag set to false – cookie accessible via JavaScript',
     severity: 'high',
     confidence: 'high',
@@ -283,6 +283,16 @@ export function analyzeAuth(context: ScanFileContext): Finding[] {
 
       // Skip matches inside pattern/rule definition contexts
       if (isPatternDefinitionContext(match.lineContent, match.column)) continue;
+
+      // Skip runtime typeof checks (e.g. `typeof body.password === "string"`) and HTML/UI field metadata checks
+      if (pattern.ruleId === 'SEC-AUTH-001') {
+        if (
+          /\btypeof\s+[\w.[\]?$]*\b(?:password|passwd|pwd|pass)\s*[!=]==?\s*["'](?:string|number|boolean|undefined|object|function|symbol|bigint)["']/i.test(match.lineContent) ||
+          /\b(?:type|name|field|kind|role)\s*[!=]==?\s*["'](?:password|passwd|pwd)["']/i.test(match.lineContent)
+        ) {
+          continue;
+        }
+      }
 
       // Skip localhost-only Python dev server entrypoint `if __name__ == "__main__": app.run(debug=True)`
       if (

@@ -11,7 +11,7 @@ import { createFinding, extractSnippet, matchPattern, isInCommentOrString, isPat
 const SQL_CONCAT_PATTERNS: Array<{ regex: RegExp; message: string }> = [
   {
     // query("SELECT * FROM users WHERE id = " + userId)
-    regex: /(?:query|execute|exec|raw|prepare)\s*\(\s*["'`](?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|UNION|EXEC)\b[^"'`]*["'`]\s*\+/i,
+    regex: /(?:query|execute|exec|raw|prepare)\s*\(\s*(?:"(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|UNION|EXEC)\b[^"]*"|'(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|UNION|EXEC)\b[^']*'|`(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|UNION|EXEC)\b[^`]*`)\s*\+/i,
     message: 'SQL query built with string concatenation – vulnerable to SQL injection',
   },
   {
@@ -41,7 +41,7 @@ const SQL_CONCAT_PATTERNS: Array<{ regex: RegExp; message: string }> = [
   },
   {
     // f"SELECT * FROM users WHERE name = '{name}'"  (Python f-string)
-    regex: /f["']\s*(?:SELECT\b[\s\S]*?\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b[^"']*\{[^}]+\}[^"']*["']/i,
+    regex: /(?:f"\s*(?:SELECT\b[^"]*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b[^"]*\{[^}]+\}[^"]*"|f'\s*(?:SELECT\b[^']*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b[^']*\{[^}]+\}[^']*')/i,
     message: 'Python f-string used in SQL query – vulnerable to SQL injection',
   },
   {

@@ -88,6 +88,26 @@ rules:
       - https://cwe.mitre.org/data/definitions/400.html
       - https://cwe.mitre.org/data/definitions/401.html
 
+  - id: ops/excessive-query-limit
+    name: Excessive Hardcoded Query Limit
+    description: Detects large hardcoded load-all limits (e.g., LIMIT 500/1000+ without pagination or streaming) that cause oversized payloads, memory spikes, or truncated datasets
+    category: oom-memory
+    subcategory: excessive-query-limit
+    severity: medium
+    confidence: medium
+    cwe: [CWE-400, CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php, java, go, ruby, csharp]
+    patterns:
+      - regex: "\\bLIMIT\\s+(?:[1-9]\\d{3,}|[5-9]\\d{2})\\b"
+        message: Query uses a large hardcoded LIMIT without pagination or streaming
+    fix:
+      description: Replace large load-all limits with server-side pagination (e.g., LIMIT 25..100 with OFFSET or keyset cursor) or stream results in smaller batches
+    tags: [ops, oom-kill, excessive-query-limit, pagination]
+    references:
+      - https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/
+      - https://cwe.mitre.org/data/definitions/400.html
+
   # ── Operations: Timeouts & Resilience ──
   - id: ops/missing-timeout
     name: Outbound HTTP Client Without Timeout
@@ -285,3 +305,84 @@ rules:
     references:
       - https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS
       - https://cwe.mitre.org/data/definitions/1333.html
+
+  # ── Operations: Database Connections & Locks ──
+  - id: ops/io-in-transaction
+    name: External Network or Blocking I/O Inside DB Transaction
+    description: Detects slow external HTTP calls or sleeps executed inside an open database transaction, pinning connections and holding row locks
+    category: db-operations
+    subcategory: io-in-transaction
+    severity: high
+    confidence: high
+    cwe: [CWE-667, CWE-400]
+    owasp: ["A04:2021", "API4:2023"]
+    languages: [javascript, typescript, python, go, java, php]
+    patterns:
+      - regex: "\\.\\$?transaction\\s*\\("
+        message: External network or sleep call inside database transaction
+    fix:
+      description: Move outbound HTTP requests, webhooks, emails, and sleeps outside the database transaction (run before BEGIN or after COMMIT via an outbox/queue)
+    tags: [ops, database, io-in-transaction, lock-contention]
+    references:
+      - https://cwe.mitre.org/data/definitions/667.html
+      - https://cwe.mitre.org/data/definitions/400.html
+
+  - id: ops/missing-rollback
+    name: Manual DB Transaction Missing Rollback Handler
+    description: Detects explicit database transactions (BEGIN / beginTransaction) without ROLLBACK handling on error paths
+    category: db-operations
+    subcategory: missing-rollback
+    severity: high
+    confidence: high
+    cwe: [CWE-404, CWE-667]
+    owasp: ["A04:2021"]
+    languages: [javascript, typescript, python, go, java, php]
+    patterns:
+      - regex: "\\.(?:query|execute|exec)\\s*\\(\\s*[`\"']\\s*BEGIN\\s*[`\"']"
+        message: Manual database transaction missing ROLLBACK handler
+    fix:
+      description: Wrap manual transactions in try/catch (or defer tx.Rollback()) and invoke ROLLBACK on errors before releasing the connection
+    tags: [ops, database, missing-rollback, transaction]
+    references:
+      - https://cwe.mitre.org/data/definitions/404.html
+      - https://cwe.mitre.org/data/definitions/667.html
+
+  - id: ops/blocking-db-lock
+    name: Blocking Database Lock or Unbounded Pool Configuration
+    description: Detects SELECT ... FOR UPDATE without NOWAIT/SKIP LOCKED or lock_timeout, explicit table locks, and pools configured without size/timeout bounds
+    category: db-operations
+    subcategory: blocking-db-lock
+    severity: medium
+    confidence: medium
+    cwe: [CWE-667, CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go, java, php]
+    patterns:
+      - regex: "\\bFOR\\s+(?:UPDATE|SHARE)\\b"
+        message: Blocking row lock without NOWAIT, SKIP LOCKED, or lock_timeout
+    fix:
+      description: Add NOWAIT or SKIP LOCKED with lock_timeout/statement_timeout on row locks, avoid table locks, and set explicit max pool size and timeouts
+    tags: [ops, database, blocking-db-lock, lock-contention]
+    references:
+      - https://cwe.mitre.org/data/definitions/667.html
+      - https://cwe.mitre.org/data/definitions/770.html
+
+  - id: ops/pinned-db-connection
+    name: Dedicated or Keep-Alive DB Connection Held Without Close or Pool
+    description: Detects dedicated database client connections (e.g., pg.Client, psycopg2.connect, sql.Conn) held persistently or missing finally close/pool usage
+    category: db-operations
+    subcategory: pinned-db-connection
+    severity: high
+    confidence: high
+    cwe: [CWE-404, CWE-770]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, go]
+    patterns:
+      - regex: "\\bnew\\s+(?:pg\\.)?Client\\s*\\("
+        message: Dedicated DB Client used without connection pool or guaranteed close
+    fix:
+      description: Use a managed connection pool (pg.Pool, psycopg_pool, sql.DB) or wrap short-lived connections in try/finally or context managers with explicit close/end
+    tags: [ops, database, pinned-db-connection, connection-leak]
+    references:
+      - https://cwe.mitre.org/data/definitions/404.html
+      - https://cwe.mitre.org/data/definitions/770.html

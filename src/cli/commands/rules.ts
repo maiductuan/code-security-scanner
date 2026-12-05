@@ -41,7 +41,7 @@ export function createRulesCommand(): Command {
         }
         if (options.scanner) {
           const secCategories = ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'];
-          const opsCategories = ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance'];
+          const opsCategories = ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance', 'db-operations'];
           if (options.scanner === 'security') {
             allRules = allRules.filter(r => secCategories.includes(r.category));
           } else if (options.scanner === 'ops') {

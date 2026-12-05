@@ -3,6 +3,7 @@ import { analyzeOomMemory } from '../../src/scanners/ops/analyzers/oom-memory.js
 import { analyzeTimeoutResilience } from '../../src/scanners/ops/analyzers/timeout-resilience.js';
 import { analyzeResourceLeaks } from '../../src/scanners/ops/analyzers/resource-leaks.js';
 import { analyzeOpsPerformance } from '../../src/scanners/ops/analyzers/performance-ops.js';
+import { analyzeDbOps } from '../../src/scanners/ops/analyzers/db-ops.js';
 import { OperationsScanner } from '../../src/scanners/ops/index.js';
 import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import type { ScanFileContext } from '../../src/types/scanner.js';
@@ -379,6 +380,421 @@ app.get('/all', async (req, res) => {
       const findings = await scanner.scanFile(makeContext(code, 'src/api.ts', 'typescript', config));
       expect(findings.some(f => f.ruleId === 'OPS-OOM-001')).toBe(true);
       expect(findings.some(f => f.ruleId === 'OPS-RES-001')).toBe(false);
+    });
+  });
+
+  describe('OOM Pagination & Load-All Upgrades', () => {
+    it('flags multi-line SQL without LIMIT (even with OFFSET) and unbounded Supabase queries (OPS-OOM-001)', () => {
+      const bad = `
+async function loadFindings(pool, supabase) {
+  const rows = await pool.query(\`
+    SELECT id, title, severity
+    FROM findings
+    WHERE project_id = $1
+    OFFSET $2
+  \`, [projectId, offset]);
+
+  const { data } = await supabase
+    .from('findings')
+    .select('id, title');
+
+  return { rows, data };
+}
+`;
+      const findings = analyzeOomMemory(makeContext(bad, 'src/routes/findings.ts', 'typescript'));
+      const oom001 = findings.filter(f => f.ruleId === 'OPS-OOM-001');
+      expect(oom001.length).toBe(2);
+
+      const safe = `
+async function loadFindingsSafe(pool, supabase) {
+  const rows = await pool.query(\`
+    SELECT id, title
+    FROM findings
+    WHERE project_id = $1
+    LIMIT $2 OFFSET $3
+  \`, [projectId, 25, 0]);
+
+  const { data } = await supabase
+    .from('findings')
+    .select('id, title')
+    .range(0, 24);
+
+  const { count } = await supabase
+    .from('findings')
+    .select('id', { count: 'exact', head: true });
+
+  return { rows, data, count };
+}
+`;
+      const safeFindings = analyzeOomMemory(makeContext(safe, 'src/routes/findings.ts', 'typescript'));
+      expect(safeFindings.filter(f => f.ruleId === 'OPS-OOM-001').length).toBe(0);
+    });
+
+    it('flags Next.js searchParams and FastAPI Query passed unclamped to SQL LIMIT (OPS-OOM-003)', () => {
+      const nextBad = `
+export async function GET(req: NextRequest) {
+  const pageSize = Number(req.nextUrl.searchParams.get('pageSize') ?? 25);
+  const rows = await pool.query(
+    'SELECT id, title FROM findings LIMIT $1 OFFSET $2',
+    [pageSize, 0],
+  );
+  return Response.json(rows);
+}
+`;
+      const nextFindings = analyzeOomMemory(makeContext(nextBad, 'app/api/findings/route.ts', 'typescript'));
+      expect(nextFindings.some(f => f.ruleId === 'OPS-OOM-003')).toBe(true);
+
+      const nextSafe = `
+export async function GET(req: NextRequest) {
+  const rawSize = Number(req.nextUrl.searchParams.get('pageSize') ?? 25);
+  const pageSize = Math.min(Math.max(1, rawSize), 100);
+  const rows = await pool.query(
+    'SELECT id, title FROM findings LIMIT $1 OFFSET $2',
+    [pageSize, 0],
+  );
+  return Response.json(rows);
+}
+`;
+      expect(
+        analyzeOomMemory(makeContext(nextSafe, 'app/api/findings/route.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-OOM-003',
+        ),
+      ).toBe(false);
+
+      const fastapiBad = `
+@app.get("/findings")
+def list_findings(limit: int = Query(50)):
+    cursor.execute("SELECT id FROM findings LIMIT %s", (limit,))
+    return cursor.fetchall()
+`;
+      expect(
+        analyzeOomMemory(makeContext(fastapiBad, 'api/routes.py', 'python')).some(
+          f => f.ruleId === 'OPS-OOM-003',
+        ),
+      ).toBe(true);
+
+      const fastapiSafe = `
+@app.get("/findings")
+def list_findings(limit: int = Query(50, le=100)):
+    cursor.execute("SELECT id FROM findings LIMIT %s", (limit,))
+    return cursor.fetchall()
+`;
+      expect(
+        analyzeOomMemory(makeContext(fastapiSafe, 'api/routes.py', 'python')).some(
+          f => f.ruleId === 'OPS-OOM-003',
+        ),
+      ).toBe(false);
+    });
+
+    it('flags excessive hardcoded load-all limits while ignoring small pages and batch jobs (OPS-OOM-005)', () => {
+      const bad = `
+async function listAll(pool, prisma) {
+  const rows = await pool.query('SELECT * FROM findings ORDER BY id DESC LIMIT 500');
+  const users = await prisma.user.findMany({ take: 5000 });
+  return { rows, users };
+}
+`;
+      const findings = analyzeOomMemory(makeContext(bad, 'src/services/report.ts', 'typescript'));
+      const oom005 = findings.filter(f => f.ruleId === 'OPS-OOM-005');
+      expect(oom005.length).toBe(2);
+      expect(oom005.every(f => f.severity === 'medium')).toBe(true);
+
+      const safe = `
+async function listPagedAndBatch(pool, prisma) {
+  const rows = await pool.query('SELECT id, title FROM findings LIMIT 50 OFFSET $1', [0]);
+  // Export batch stream
+  const batchChunk = await prisma.user.findMany({ take: 1000, skip: 0 });
+  return { rows, batchChunk };
+}
+`;
+      expect(
+        analyzeOomMemory(makeContext(safe, 'src/services/report.ts', 'typescript')).filter(
+          f => f.ruleId === 'OPS-OOM-005',
+        ).length,
+      ).toBe(0);
+    });
+  });
+
+  describe('Database Operations & Locking Analyzer (OPS-DB-001..004)', () => {
+    it('flags external HTTP I/O inside DB transactions and safe out-of-tx ordering (OPS-DB-001)', () => {
+      const bad = `
+async function fulfillOrder(prisma, orderId) {
+  return prisma.$transaction(async (tx) => {
+    await tx.order.update({ where: { id: orderId }, data: { status: 'charging' } });
+    await fetch('https://payments.example.com/charge', { method: 'POST', signal: AbortSignal.timeout(5000) });
+  });
+}
+`;
+      const findings = analyzeDbOps(makeContext(bad, 'src/services/orders.ts', 'typescript'));
+      expect(findings.some(f => f.ruleId === 'OPS-DB-001')).toBe(true);
+
+      const safe = `
+async function fulfillOrderSafe(prisma, orderId) {
+  await fetch('https://payments.example.com/charge', { method: 'POST', signal: AbortSignal.timeout(5000) });
+  return prisma.$transaction(async (tx) => {
+    return tx.order.update({ where: { id: orderId }, data: { status: 'paid' } });
+  });
+}
+`;
+      expect(analyzeDbOps(makeContext(safe, 'src/services/orders.ts', 'typescript')).length).toBe(0);
+    });
+
+    it('flags manual DB transactions missing rollback and passes with catch/defer rollback (OPS-DB-002)', () => {
+      const bad = `
+async function debit(pool, accountId, amount) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE accounts SET balance = balance - $1 WHERE id = $2', [amount, accountId]);
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(bad, 'src/services/wallet.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-002',
+        ),
+      ).toBe(true);
+
+      const safe = `
+async function debitSafe(pool, accountId, amount) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE accounts SET balance = balance - $1 WHERE id = $2', [amount, accountId]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(safe, 'src/services/wallet.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-002',
+        ),
+      ).toBe(false);
+    });
+
+    it('flags blocking row locks without NOWAIT/SKIP LOCKED and unbounded pool config (OPS-DB-003)', () => {
+      const bad = `
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+async function claimJob(client) {
+  const res = await client.query('SELECT id FROM jobs WHERE status = $1 FOR UPDATE', ['queued']);
+  return res.rows[0];
+}
+`;
+      const findings = analyzeDbOps(makeContext(bad, 'src/workers/jobs.ts', 'typescript'));
+      expect(findings.filter(f => f.ruleId === 'OPS-DB-003').length).toBe(2);
+
+      const safe = `
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 20,
+  connectionTimeoutMillis: 3000,
+});
+async function claimJobSafe(client) {
+  const res = await client.query('SELECT id FROM jobs WHERE status = $1 FOR UPDATE SKIP LOCKED', ['queued']);
+  return res.rows[0];
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(safe, 'src/workers/jobs.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-003',
+        ),
+      ).toBe(false);
+    });
+
+    it('flags persistent/unclosed pg.Client, psycopg2.connect, and Go sql.Conn while allowing pools/context managers (OPS-DB-004)', () => {
+      const nodeBad = `
+import { Client } from 'pg';
+const persistentClient = new Client({ connectionString: process.env.DATABASE_URL });
+persistentClient.connect();
+`;
+      expect(
+        analyzeDbOps(makeContext(nodeBad, 'src/db/client.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-004',
+        ),
+      ).toBe(true);
+
+      const pyBad = `
+import psycopg2
+def run_query():
+    conn = psycopg2.connect(dsn)
+    cur = conn.cursor()
+    cur.execute("SELECT 1")
+`;
+      expect(
+        analyzeDbOps(makeContext(pyBad, 'app/db.py', 'python')).some(
+          f => f.ruleId === 'OPS-DB-004',
+        ),
+      ).toBe(true);
+
+      const pySafe = `
+import psycopg2
+def run_query_safe():
+    with psycopg2.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+`;
+      expect(
+        analyzeDbOps(makeContext(pySafe, 'app/db.py', 'python')).some(
+          f => f.ruleId === 'OPS-DB-004',
+        ),
+      ).toBe(false);
+
+      const goBad = `
+func doWork(ctx context.Context, db *sql.DB) error {
+    conn, err := db.Conn(ctx)
+    if err != nil {
+        return err
+    }
+    return conn.PingContext(ctx)
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(goBad, 'internal/repo.go', 'go')).some(
+          f => f.ruleId === 'OPS-DB-004',
+        ),
+      ).toBe(true);
+
+      const goSafe = `
+func doWorkSafe(ctx context.Context, db *sql.DB) error {
+    conn, err := db.Conn(ctx)
+    if err != nil {
+        return err
+    }
+    defer conn.Close()
+    return conn.PingContext(ctx)
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(goSafe, 'internal/repo.go', 'go')).some(
+          f => f.ruleId === 'OPS-DB-004',
+        ),
+      ).toBe(false);
+    });
+
+    it('ignores GROUP BY aggregate queries and SELECT 1 existence checks in OPS-OOM-001', () => {
+      const safeSql = `
+async function getSummary(client, scanIds, workspaceId, installId) {
+  const agg = await client.query(\`
+    SELECT
+      scan_id,
+      pillar,
+      COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical_count
+    FROM findings
+    WHERE scan_id = ANY($1::uuid[])
+    GROUP BY scan_id, pillar
+  \`, [scanIds]);
+
+  const linked = await client.query(
+    \`SELECT 1 FROM github_app_installations WHERE workspace_id = $1 AND installation_id = $2\`,
+    [workspaceId, installId],
+  );
+  return { agg, linked };
+}
+`;
+      const findings = analyzeOomMemory(makeContext(safeSql, 'src/api/dashboard/route.ts', 'typescript'));
+      expect(findings.filter(f => f.ruleId === 'OPS-OOM-001').length).toBe(0);
+    });
+
+    it('flags external fetch/LLM SDK calls inside withWorkspaceDb/withUserContext wrappers (OPS-DB-001)', () => {
+      const badFetch = `
+async function explain(ctx, id) {
+  return withWorkspaceDb(ctx, async (client) => {
+    const res = await client.query('SELECT id FROM scans WHERE id = $1', [id]);
+    await fetch('https://api.example.com/notify', { method: 'POST', signal: AbortSignal.timeout(5000) });
+    return res.rows[0];
+  });
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(badFetch, 'src/api/scans/route.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-001',
+        ),
+      ).toBe(true);
+
+      const badLlm = `
+async function summarize(pool, userId, model) {
+  return withUserContext(pool, userId, 'user', async (client) => {
+    const res = await client.query('SELECT id FROM findings WHERE id = $1', [userId]);
+    const ai = await model.generateContent('Summarize findings');
+    return { row: res.rows[0], ai };
+  });
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(badLlm, 'src/api/scans/ai.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-DB-001',
+        ),
+      ).toBe(true);
+
+      const safePureDb = `
+async function getMembers(ctx) {
+  return withWorkspaceDb(ctx, async (client) => {
+    return client.query('SELECT id, role FROM workspace_members WHERE workspace_id = $1 LIMIT 50', [ctx.workspace.id]);
+  });
+}
+`;
+      expect(
+        analyzeDbOps(makeContext(safePureDb, 'src/api/members/route.ts', 'typescript')).length,
+      ).toBe(0);
+    });
+  });
+
+  describe('Language & Token Scope Guards (OPS-PERF-001, OPS-PERF-004)', () => {
+    it('skips C++ std::find inside loops while still flagging Laravel User::find($id) (OPS-PERF-001)', () => {
+      const cppCode = `
+void syncTrips(const std::vector<Trip*>& trips) {
+  for (auto* to : trips) {
+    auto it = std::find(createdTrips.begin(), createdTrips.end(), to);
+  }
+}
+`;
+      expect(analyzeOpsPerformance(makeContext(cppCode, 'commands/divelist.cpp', 'cpp')).length).toBe(0);
+
+      const phpCode = `
+foreach ($ids as $id) {
+  $u = User::find($id);
+}
+`;
+      expect(
+        analyzeOpsPerformance(makeContext(phpCode, 'app/Http/Controllers/UserController.php', 'php')).some(
+          f => f.ruleId === 'OPS-PERF-001',
+        ),
+      ).toBe(true);
+    });
+
+    it('only checks actual regex literals and constructors for ReDoS and ignores delimiter-separated linear regexes (OPS-PERF-004)', () => {
+      const pyHtmlStr = `
+html = '.map(x=>"<tr><td class=mono>"+x.id+"</td><td>"+sev(x.severity)+"</td></tr>").join("")'
+`;
+      expect(analyzeOpsPerformance(makeContext(pyHtmlStr, 'server/studio.py', 'python')).length).toBe(0);
+
+      const linearRegex = `
+const isKey = /^[a-z]+(?:[_.-][a-z]+)+$/.test(assignedVal);
+`;
+      expect(analyzeOpsPerformance(makeContext(linearRegex, 'src/parser.ts', 'typescript')).length).toBe(0);
+
+      const realRedos = `
+const bad1 = /(a+)+$/;
+const bad2 = re.compile(r'(a+)+');
+`;
+      expect(
+        analyzeOpsPerformance(makeContext(realRedos, 'src/validator.ts', 'typescript')).filter(
+          f => f.ruleId === 'OPS-PERF-004',
+        ).length,
+      ).toBe(2);
+      expect(
+        analyzeOpsPerformance(makeContext(`re.compile(r'(a+)+')`, 'app/val.py', 'python')).some(
+          f => f.ruleId === 'OPS-PERF-004',
+        ),
+      ).toBe(true);
     });
   });
 });

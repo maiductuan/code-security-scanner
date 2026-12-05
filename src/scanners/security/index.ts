@@ -140,10 +140,13 @@ export class SecurityScanner extends BaseScanner implements IScanner {
       }
     }
 
-    // Also run rule-based pattern matching if rules are provided
+    // Run custom user rules targeting security categories (skip built-in security/* YAML rules already covered by context-aware TS analyzers)
     if (context.rules.length > 0) {
       const securityRules = context.rules.filter(
-        (r) => r.category && ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'].includes(r.category),
+        (r) =>
+          !r.id.startsWith('security/') &&
+          r.category &&
+          ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'].includes(r.category),
       );
       if (securityRules.length > 0) {
         try {

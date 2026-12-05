@@ -1,8 +1,9 @@
-import type { Finding } from '../../../types/finding.js';
+import type { Finding, Severity } from '../../../types/finding.js';
 import type { ScanFileContext } from '../../../types/scanner.js';
 import { createFinding, extractSnippet, matchPattern } from '../../base-scanner.js';
 import {
   getForwardWindow,
+  getParenCallWindow,
   getPrecedingWindow,
   getStatementWindow,
   isTestOrScriptPath,
@@ -15,8 +16,10 @@ const PAGINATION_OR_BOUND_RE =
 const SINGLE_RECORD_SQL_WHERE_RE =
   /\bWHERE\b[\s\S]{0,120}?\b(?:[a-zA-Z_]\w*\.)?(?:id|uuid|guid|slug|email|username|user_id|code|token|key|_id)\b\s*=\s*/i;
 
-const SQL_AGGREGATE_RE = /\bSELECT\s+(?:DISTINCT\s+)?(?:COUNT|SUM|AVG|MIN|MAX)\s*\(/i;
-const SQL_LIMIT_RE = /\b(?:LIMIT|OFFSET|ROWNUM)\b|\bFETCH\s+(?:FIRST|NEXT)\b|\bTOP\s+\d+\b/i;
+const SQL_AGGREGATE_RE =
+  /\bSELECT\s+(?:DISTINCT\s+)?(?:COUNT|SUM|AVG|MIN|MAX)\s*\(|\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\([^)]*\)[\s\S]{0,400}?\bGROUP\s+BY\b/i;
+const SQL_EXISTS_CHECK_RE = /\bSELECT\s+1\s+FROM\b[\s\S]{0,200}?\bWHERE\b[\s\S]{0,120}?=/i;
+const SQL_LIMIT_RE = /\b(?:LIMIT|ROWNUM)\b|\bFETCH\s+(?:FIRST|NEXT)\b|\bTOP\s+\d+\b/i;
 
 const NON_MODEL_PHP_FACADES = new Set([
   'Request', 'Input', 'Config', 'Cache', 'Session', 'Cookie', 'Route', 'View',
@@ -31,10 +34,10 @@ const EVICTION_OR_CAP_RE =
   /\b(?:delete|clear|shift|splice|pop|slice|LRU|LRUCache|TTLCache|WeakMap|WeakSet|evict|expire|ttl|maxSize|max_size|maxsize|MAX_|Caffeine|CacheBuilder|OrderedDict|maxsize)\b/;
 
 const CLIENT_LIMIT_SOURCE_RE =
-  /\b(?:req\.query\.(?:limit|pageSize|perPage|per_page|take|size|count)|request\.args\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|request\.GET\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|\$request->(?:input|query)\s*\(\s*['"](?:limit|per_page|page_size|size)['"]|@RequestParam[^)]*\b(?:size|limit|pageSize)\b)/;
+  /\b(?:req\.query\.(?:limit|pageSize|perPage|per_page|take|size|count)|(?:searchParams|url\.searchParams)\.get\s*\(\s*['"](?:limit|pageSize|page_size|perPage|per_page|take|size|count)['"]\s*\)|Query\s*\([^)]*\)|request\.args\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|request\.GET\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|\$request->(?:input|query)\s*\(\s*['"](?:limit|per_page|page_size|size)['"]|@RequestParam[^)]*\b(?:size|limit|pageSize)\b)/;
 
 const CLAMP_GUARD_RE =
-  /\b(?:Math\.min|min\s*\(|clamp|MAX_LIMIT|MAX_PAGE|MAX_SIZE|\.max\s*\(|@Max|<=|>\s*(?:100|200|500|1000|MAX_))\b/i;
+  /\b(?:Math\.min|min\s*\(|clamp|MAX_LIMIT|MAX_PAGE|MAX_SIZE|\.max\s*\(|@Max|<=|>\s*(?:100|200|500|1000|MAX_)|le\s*=\s*\d+|lt\s*=\s*\d+)\b/i;
 
 /**
  * Analyze code for OOM-kill risks and unbounded memory usage:
@@ -63,6 +66,7 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
     subcategory: string;
     cwe: string[];
     fixDescription: string;
+    severity?: Severity;
     confidence?: 'high' | 'medium' | 'low';
   }) => {
     const key = `${opts.ruleId}:${opts.line}`;
@@ -74,7 +78,7 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
       createFinding({
         ruleId: opts.ruleId,
         scanner: 'ops',
-        severity: 'high',
+        severity: opts.severity ?? 'high',
         confidence: opts.confidence ?? 'high',
         category: 'oom-memory',
         subcategory: opts.subcategory,
@@ -149,21 +153,50 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
           'Chain .limit(pageSize).skip(offset), use cursor-based pagination, or stream via .cursor().',
       });
     }
+
+    // Supabase JS / PostgREST unbounded .from(table).select(...) without .range()/.limit()/.single()
+    const supabaseMatches = matchPattern(content, /\.from\s*\(\s*['"][^'"]+['"]\s*\)/g);
+    for (const m of supabaseMatches) {
+      if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
+      const stmtWin = getStatementWindow(lines, m.line, 8);
+      if (!/\.select\s*\(/.test(stmtWin)) continue;
+      if (
+        /\.(?:range|limit|single|maybeSingle|csv)\s*\(/.test(stmtWin) ||
+        /\bhead\s*:\s*true\b/.test(stmtWin) ||
+        /\.eq\s*\(\s*['"](?:id|uuid|guid|slug|email|user_id|_id)['"]/.test(stmtWin)
+      ) {
+        continue;
+      }
+      pushFinding({
+        ruleId: 'OPS-OOM-001',
+        line: m.line,
+        column: m.column,
+        subcategory: 'unbounded-query',
+        title: 'Unbounded Supabase Query Without Range or Limit',
+        message:
+          'Supabase .from().select() executes without .range(), .limit(), or .single(), which can load all matching rows into memory.',
+        cwe: ['CWE-400', 'CWE-770'],
+        fixDescription:
+          'Chain .range(offset, offset + pageSize - 1) or .limit(pageSize), or use { head: true } for count-only queries.',
+      });
+    }
   }
 
-  // Raw SQL SELECT ... FROM without LIMIT/single-record WHERE across backend languages
+  // Raw SQL SELECT ... FROM (single-line or multi-line) without LIMIT/single-record WHERE
   const rawSqlMatches = matchPattern(
     content,
-    /(?:query|execute|select|DB\s*::\s*select|Query|createQuery|createNativeQuery)\s*\(\s*[`"']\s*SELECT\b[^`"'\n]+\bFROM\b/gi,
+    /(?:\b(?:query|execute|select|Query|createQuery|createNativeQuery)|DB\s*::\s*select)\s*(?:<[^>\n]+>\s*)?\(/gi,
   );
   for (const m of rawSqlMatches) {
     if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
-    const stmtWin = getStatementWindow(lines, m.line, 6);
+    const stmtWin = getParenCallWindow(lines, m.line, 15);
+    if (!/[`"'][\s\n]*SELECT\b[\s\S]{1,500}?\bFROM\b/i.test(stmtWin)) continue;
     if (
       SQL_LIMIT_RE.test(stmtWin) ||
       SQL_AGGREGATE_RE.test(stmtWin) ||
+      SQL_EXISTS_CHECK_RE.test(stmtWin) ||
       SINGLE_RECORD_SQL_WHERE_RE.test(stmtWin) ||
-      PAGINATION_OR_BOUND_RE.test(stmtWin)
+      /\b(?:paginate|simplePaginate|cursorPaginate|FindInBatches|yield_per|setMaxResults)\b/i.test(stmtWin)
     ) {
       continue;
     }
@@ -174,7 +207,7 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
       subcategory: 'unbounded-query',
       title: 'Unbounded SQL SELECT Without LIMIT',
       message:
-        'SQL SELECT query executes without LIMIT, OFFSET, or a unique-key WHERE filter; loading an entire table into memory can cause an OOM kill.',
+        'SQL SELECT query executes without LIMIT or a unique-key WHERE filter; loading an entire table into memory can cause an OOM kill.',
       cwe: ['CWE-400', 'CWE-770'],
       fixDescription:
         'Add LIMIT/OFFSET (or keyset pagination) to the SQL query or stream rows using a database cursor.',
@@ -583,14 +616,14 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
   // ── OPS-OOM-003: Unbounded Client-Controlled Pagination Limit ───────────
   const clientLimitAssignments = matchPattern(
     content,
-    /\b(?:const|let|var)?\s*(\$?[a-zA-Z_]\w*)\s*=\s*[^\n]*(?:req\.query\.(?:limit|pageSize|perPage|per_page|take|size)|request\.args\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|request\.GET\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|\$request->(?:input|query)\s*\(\s*['"](?:limit|per_page|page_size|size)['"])/g,
+    /\b(?:const|let|var)?\s*(\$?[a-zA-Z_]\w*)\s*(?::\s*[a-zA-Z_[\]]+\s*)?=\s*[^\n]*(?:req\.query\.(?:limit|pageSize|perPage|per_page|take|size|count)|(?:searchParams|url\.searchParams)\.get\s*\(\s*['"](?:limit|pageSize|page_size|perPage|per_page|take|size|count)['"]\s*\)|Query\s*\([^)]*\)|request\.args\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|request\.GET\.get\s*\(\s*['"](?:limit|page_size|per_page|size)['"]|\$request->(?:input|query)\s*\(\s*['"](?:limit|per_page|page_size|size)['"])/g,
   );
   const clampedVars = new Set<string>();
   const rawLimitVars = new Map<string, number>();
 
   for (const m of clientLimitAssignments) {
     if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
-    const varMatch = m.match.match(/(?:const|let|var)?\s*(\$?[a-zA-Z_]\w*)\s*=/);
+    const varMatch = m.match.match(/(?:const|let|var)?\s*(\$?[a-zA-Z_]\w*)\s*(?::\s*[a-zA-Z_[\]]+\s*)?=/);
     if (!varMatch) continue;
     const varName = varMatch[1];
     const windowAfter = getForwardWindow(lines, m.line, 10);
@@ -603,17 +636,22 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
 
   const paginationUsageMatches = matchPattern(
     content,
-    /(?:\.(?:limit|take|paginate|setMaxResults)\s*\(|PageRequest\.of\s*\([^,]+,|\b(?:limit|take)\s*:\s*|\bLIMIT\s+(?:\$\{|\$|%s|\?))/gi,
+    /(?:\.(?:limit|take|paginate|setMaxResults)\s*\(|PageRequest\.of\s*\([^,]+,|\b(?:limit|take)\s*:\s*|\bLIMIT\s+(?:\$\{\s*[^}]+\}|\$\d+|\$|%s|\?))/gi,
   );
   for (const m of paginationUsageMatches) {
     if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
     const lineWin = m.lineContent;
-    if (CLAMP_GUARD_RE.test(lineWin) || CLAMP_GUARD_RE.test(getPrecedingWindow(lines, m.line, 8))) {
+    const isSqlParamLimit = /^\s*LIMIT\b/i.test(m.match);
+    const usageWin = isSqlParamLimit ? getStatementWindow(lines, m.line, 5) : lineWin;
+    if (
+      CLAMP_GUARD_RE.test(usageWin) ||
+      CLAMP_GUARD_RE.test(getPrecedingWindow(lines, m.line, 8))
+    ) {
       continue;
     }
 
     // Inline client limit expression
-    if (CLIENT_LIMIT_SOURCE_RE.test(lineWin)) {
+    if (CLIENT_LIMIT_SOURCE_RE.test(usageWin)) {
       pushFinding({
         ruleId: 'OPS-OOM-003',
         line: m.line,
@@ -635,7 +673,7 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
       if (m.line >= assignLine && m.line - assignLine <= 15) {
         const escapedVar = varName.replace(/\$/g, '\\$');
         const varUseRe = new RegExp(`(?:^|[^\\w$])${escapedVar}(?:$|[^\\w$])`);
-        const rhs = lineWin.slice(m.column - 1);
+        const rhs = usageWin.slice(Math.max(0, m.column - 1));
         if (varUseRe.test(rhs)) {
           pushFinding({
             ruleId: 'OPS-OOM-003',
@@ -652,6 +690,72 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
         }
       }
     }
+  }
+
+  // ── OPS-OOM-005: Excessive Hardcoded Query Limit (Load-All Cap) ──────────
+  const BATCH_CONTEXT_RE =
+    /\b(?:batch|chunk|export|stream|cursor|migrate|backfill|FindInBatches|yield_per|in_batches|find_each|bulk|batchSize)\b/i;
+
+  const hardcodedSqlLimitMatches = matchPattern(content, /\bLIMIT\s+(\d{3,})\b/gi);
+  for (const m of hardcodedSqlLimitMatches) {
+    if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
+    const numMatch = m.match.match(/(\d+)/);
+    if (!numMatch) continue;
+    const limitVal = parseInt(numMatch[1], 10);
+    if (limitVal < 500) continue;
+
+    const preWin = getPrecedingWindow(lines, m.line, 8);
+    const stmtWin = `${preWin}\n${m.lineContent}\n${getForwardWindow(lines, m.line, 3)}`;
+    if (BATCH_CONTEXT_RE.test(stmtWin)) continue;
+
+    const hasSelectStar = /\bSELECT\s+\*(?:\s|,|$)/i.test(preWin + '\n' + m.lineContent);
+    const hasOffsetOrCursor =
+      /\bOFFSET\b/i.test(m.lineContent + '\n' + getForwardWindow(lines, m.line, 2)) ||
+      /\bcursor\b/i.test(stmtWin);
+    if (limitVal < 1000 && (!hasSelectStar || hasOffsetOrCursor)) continue;
+
+    pushFinding({
+      ruleId: 'OPS-OOM-005',
+      line: m.line,
+      column: m.column,
+      severity: 'medium',
+      confidence: 'medium',
+      subcategory: 'excessive-query-limit',
+      title: 'Excessive Hardcoded Query Limit',
+      message: `Query uses a large hardcoded LIMIT ${limitVal} without pagination/streaming, risking oversized JSON payloads, memory spikes, or silent truncation.`,
+      cwe: ['CWE-400', 'CWE-770'],
+      fixDescription:
+        'Replace large load-all limits with server-side pagination (e.g., LIMIT 25..100 with OFFSET or keyset cursor) or stream results in smaller batches.',
+    });
+  }
+
+  const hardcodedOrmLimitMatches = matchPattern(
+    content,
+    /(?:\.(?:limit|take|setMaxResults|Take)\s*\(\s*(\d{4,})\s*\)|\b(?:limit|take)\s*:\s*(\d{4,})\b)/g,
+  );
+  for (const m of hardcodedOrmLimitMatches) {
+    if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
+    const numMatch = m.match.match(/(\d{4,})/);
+    if (!numMatch) continue;
+    const limitVal = parseInt(numMatch[1], 10);
+    if (limitVal < 1000) continue;
+
+    const contextWin = `${getPrecedingWindow(lines, m.line, 5)}\n${m.lineContent}\n${getForwardWindow(lines, m.line, 3)}`;
+    if (BATCH_CONTEXT_RE.test(contextWin)) continue;
+
+    pushFinding({
+      ruleId: 'OPS-OOM-005',
+      line: m.line,
+      column: m.column,
+      severity: 'medium',
+      confidence: 'medium',
+      subcategory: 'excessive-query-limit',
+      title: 'Excessive Hardcoded Query Limit',
+      message: `ORM query uses a large hardcoded page/batch limit (${limitVal}), risking memory spikes, slow responses, and truncated UI datasets.`,
+      cwe: ['CWE-400', 'CWE-770'],
+      fixDescription:
+        'Use smaller paginated pages (e.g., 25-100 rows per request) or stream records in bounded batches.',
+    });
   }
 
   // ── OPS-OOM-004: Unbounded In-Memory Cache / Collection Growth ───────────

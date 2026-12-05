@@ -81,6 +81,7 @@ export const RULE_CATEGORIES: RuleCategory[] = [
   { id: 'timeout-resilience', name: 'Timeouts & Resilience', description: 'Missing HTTP/client timeouts, unbounded retry loops, and unsafe pool limits', scanner: 'ops' },
   { id: 'resource-leaks', name: 'Resource & Connection Leaks', description: 'Unclosed handles/connections, per-request DB clients, and uncleaned timers or listeners', scanner: 'ops' },
   { id: 'ops-performance', name: 'Operational Bottlenecks', description: 'N+1 queries in loops, blocking sync I/O in async handlers, unbounded Promise.all fan-out, and ReDoS', scanner: 'ops' },
+  { id: 'db-operations', name: 'Database Connections & Locks', description: 'External I/O in DB transactions, missing rollback handling, blocking locks, and pinned keep-alive DB connections', scanner: 'ops' },
   // Quality categories
   { id: 'complexity', name: 'Complexity', description: 'Cyclomatic and cognitive complexity issues', scanner: 'quality' },
   { id: 'duplication', name: 'Code Duplication', description: 'Duplicated code blocks', scanner: 'quality' },

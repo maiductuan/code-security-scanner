@@ -138,14 +138,57 @@ export function matchPattern(
 }
 
 /**
- * Check if a line is inside a comment or string literal (basic heuristic).
- * Kiểm tra xem dòng có nằm trong comment hoặc chuỗi ký tự không
+ * Check if a 1-indexed column falls inside a string literal on `line`.
+ */
+export function isInsideStringLiteral(line: string, column: number): boolean {
+  const targetIdx = column - 1;
+  if (targetIdx < 0) return false;
+  let i = 0;
+  while (i < line.length && i <= targetIdx) {
+    const ch = line[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const start = i;
+      const after = skipStringLiteral(line, i);
+      if (targetIdx > start && targetIdx < after - 1) {
+        return true;
+      }
+      if (after === line.length && line[line.length - 1] !== ch && targetIdx > start) {
+        return true;
+      }
+      i = after;
+      continue;
+    }
+    if (ch === '/' && i + 1 < line.length && line[i + 1] === '/') {
+      return false;
+    }
+    i++;
+  }
+  return false;
+}
+
+/**
+ * Check if a line/column position is inside a comment.
+ * Kiểm tra xem vị trí có nằm trong comment không
  */
 export function isInCommentOrString(line: string, column: number): boolean {
   const trimmed = line.trimStart();
-  // Single-line comment check
   if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
     return true;
+  }
+
+  // Detect inline // comment strictly before `column` outside string literals
+  const targetIdx = column - 1;
+  let i = 0;
+  while (i < line.length && i < targetIdx) {
+    const ch = line[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipStringLiteral(line, i);
+      continue;
+    }
+    if (ch === '/' && i + 1 < line.length && line[i + 1] === '/') {
+      return true;
+    }
+    i++;
   }
   return false;
 }
@@ -209,7 +252,7 @@ export function isPatternDefinitionContext(lineContent: string, column: number):
  * Returns an array of [startIndex, endIndex] pairs (0-indexed, inclusive).
  * Handles escaped characters inside regex literals.
  */
-function findRegexLiteralRanges(line: string): Array<[number, number]> {
+export function findRegexLiteralRanges(line: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   const len = line.length;
   let i = 0;
@@ -731,6 +774,28 @@ export abstract class BaseScanner implements IScanner {
                   continue;
                 }
               }
+              // Skip UI placeholder/hint attributes and dev-only demo login credentials on password-style assignments
+              const isHardcodedTokenPrefix = /^(?:AKIA|ABIA|ACCA|ASIA|ghp_|gho_|ghu_|ghs_|ghr_|xox[bpors]-|sk_live_|rk_live_|AIza|GOCSPX-|SG\.|sq0atp-|npm_|dapi|dop_v1_|shpat_)/.test(val);
+              if (
+                !hasSecretEnvFallback &&
+                !isHardcodedTokenPrefix &&
+                /(?:password|passwd|pwd|pass|secret|credential)\s*[:=]/i.test(val)
+              ) {
+                if (/\b(?:placeholder|aria-label|helperText|hint)\s*=\s*["']/.test(line)) {
+                  continue;
+                }
+                const isDbConfig = /\b(?:createConnection|createPool|DataSource|DATABASE_URL|PGPASSWORD|DB_PASS|DB_PASSWORD|mysql|postgres|mongodb|redis)\b/i.test(line);
+                if (!isDbConfig) {
+                  const lines = context.content.split('\n');
+                  const precedingWindow = lines.slice(Math.max(0, match.line - 26), match.line).join('\n');
+                  const devLoginGateRe =
+                    /\b(?:ENABLE_DEV_LOGIN|VITE_ENABLE_DEV_LOGIN|NEXT_PUBLIC_ENABLE_DEV_LOGIN|ALLOW_DEV_LOGIN|DEV_LOGIN|ENABLE_DEMO_LOGIN|DEMO_LOGIN_ENABLED)\b|NODE_ENV\s*(?:===?\s*['"](?:development|dev|local|test)['"]|!==?\s*['"]production['"])|\bimport\.meta\.env\.DEV\b/;
+                  const isJsxView = /\.(?:jsx|tsx)$/i.test(context.filePath);
+                  if (devLoginGateRe.test(precedingWindow) || (isJsxView && devLoginGateRe.test(context.content))) {
+                    continue;
+                  }
+                }
+              }
               // Skip example/placeholder values (excluding high-fidelity test keys like AWS keys containing EXAMPLE)
               if (
                 !/^(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}$/i.test(val) &&
@@ -1000,6 +1065,16 @@ export abstract class BaseScanner implements IScanner {
             // Skip missing rate limit warning if rate limiting middleware is already configured in the file
             if (rule.id === 'security/missing-rate-limit' || rule.id === 'SEC-RAT-001') {
               if (/\b(?:rateLimit|RateLimiter|limiter|authLimiter|loginLimiter|apiLimiter)\b/i.test(context.content)) {
+                continue;
+              }
+            }
+
+            // Skip runtime typeof checks and HTML/UI field metadata checks in weak-auth rule
+            if (rule.id === 'security/weak-auth') {
+              if (
+                /\btypeof\s+[\w.[\]?$]*\b(?:password|passwd|pwd|pass)\s*[!=]==?\s*["'](?:string|number|boolean|undefined|object|function|symbol|bigint)["']/i.test(match.lineContent) ||
+                /\b(?:type|name|field|kind|role)\s*[!=]==?\s*["'](?:password|passwd|pwd)["']/i.test(match.lineContent)
+              ) {
                 continue;
               }
             }

@@ -62,7 +62,7 @@ export class RuleEngine {
         return ['injection', 'xss', 'secrets', 'auth', 'crypto', 'file-ops', 'api-security'].includes(category);
       }
       if (scannerType === 'ops') {
-        return ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance'].includes(category);
+        return ['oom-memory', 'timeout-resilience', 'resource-leaks', 'ops-performance', 'db-operations'].includes(category);
       }
       return ['complexity', 'duplication', 'code-smells', 'naming', 'metrics'].includes(category);
     });

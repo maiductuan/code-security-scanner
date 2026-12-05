@@ -496,6 +496,13 @@ function detectSecretPattern(source: string, filePath: string, pattern: SecretPa
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.startsWith('/*')) {
       continue;
     }
+    // Skip obvious mock/dummy Stripe test tokens in unit test files
+    if (
+      isTestFile(filePath) &&
+      /(?:sk_live|rk_live)_(?:test|fake|mock|dummy|sample|example|1234|0000|xxxx|aaaa)/i.test(match.match)
+    ) {
+      continue;
+    }
     // Skip lines that reference environment variables unless they contain a hardcoded secret fallback or token prefix
     if (/process\.env\b|os\.environ|os\.getenv|System\.getenv|ENV\[|\benv\s*\(/i.test(match.lineContent)) {
       const hasSecretEnvFallback =
@@ -540,8 +547,25 @@ function detectSecretPattern(source: string, filePath: string, pattern: SecretPa
       }
     }
 
-    // For password patterns, skip trivially low-entropy values ('test', 'admin', 'password') or UI/validation messages
+    // For password patterns, skip trivially low-entropy values ('test', 'admin', 'password'), UI placeholders, and dev-only demo login credentials
     if (pattern.subcategory === 'hardcoded-password') {
+      if (/\b(?:placeholder|aria-label|helperText|hint)\s*=\s*["']/.test(match.lineContent)) {
+        continue;
+      }
+
+      const isEnvFallback = /process\.env\b|\b(?:env|os\.getenv|getenv)\s*\(/i.test(match.lineContent);
+      const isDbConfig = /\b(?:createConnection|createPool|DataSource|DATABASE_URL|PGPASSWORD|DB_PASS|DB_PASSWORD|mysql|postgres|mongodb|redis)\b/i.test(match.lineContent);
+      if (!isEnvFallback && !isDbConfig) {
+        const lines = source.split('\n');
+        const precedingWindow = lines.slice(Math.max(0, match.line - 26), match.line).join('\n');
+        const devLoginGateRe =
+          /\b(?:ENABLE_DEV_LOGIN|VITE_ENABLE_DEV_LOGIN|NEXT_PUBLIC_ENABLE_DEV_LOGIN|ALLOW_DEV_LOGIN|DEV_LOGIN|ENABLE_DEMO_LOGIN|DEMO_LOGIN_ENABLED)\b|NODE_ENV\s*(?:===?\s*['"](?:development|dev|local|test)['"]|!==?\s*['"]production['"])|\bimport\.meta\.env\.DEV\b/;
+        const isJsxView = /\.(?:jsx|tsx)$/i.test(filePath);
+        if (devLoginGateRe.test(precedingWindow) || (isJsxView && devLoginGateRe.test(source))) {
+          continue;
+        }
+      }
+
       const secretValueMatch = match.match.match(/(?:\|\||\?\?|[=:,])\s*['"]([^'"]+)['"]\s*\)?$/);
       if (secretValueMatch) {
         const secretValue = secretValueMatch[1];

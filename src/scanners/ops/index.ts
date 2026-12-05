@@ -11,6 +11,7 @@ import { analyzeOomMemory } from './analyzers/oom-memory.js';
 import { analyzeTimeoutResilience } from './analyzers/timeout-resilience.js';
 import { analyzeResourceLeaks } from './analyzers/resource-leaks.js';
 import { analyzeOpsPerformance } from './analyzers/performance-ops.js';
+import { analyzeDbOps } from './analyzers/db-ops.js';
 
 interface OpsAnalyzer {
   name: string;
@@ -22,6 +23,7 @@ const OPS_ANALYZERS: OpsAnalyzer[] = [
   { name: 'timeout-resilience', analyze: analyzeTimeoutResilience },
   { name: 'resource-leaks', analyze: analyzeResourceLeaks },
   { name: 'ops-performance', analyze: analyzeOpsPerformance },
+  { name: 'db-operations', analyze: analyzeDbOps },
 ];
 
 const OPS_CATEGORIES = new Set([
@@ -29,6 +31,7 @@ const OPS_CATEGORIES = new Set([
   'timeout-resilience',
   'resource-leaks',
   'ops-performance',
+  'db-operations',
 ]);
 
 /**

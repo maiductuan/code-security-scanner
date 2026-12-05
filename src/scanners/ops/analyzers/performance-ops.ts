@@ -1,6 +1,6 @@
 import type { Finding } from '../../../types/finding.js';
 import type { ScanFileContext } from '../../../types/scanner.js';
-import { createFinding, extractSnippet, matchPattern } from '../../base-scanner.js';
+import { createFinding, extractSnippet, findRegexLiteralRanges, matchPattern } from '../../base-scanner.js';
 import {
   getEnclosingScopeInfo,
   getForwardWindow,
@@ -16,13 +16,29 @@ const BATCH_LOOP_RE =
   /\b(?:chunk|batch|page|offset|cursor)\b|\+\=\s*(?:batch|chunk|size|limit|MAX|[2-9]\d)/i;
 
 const N_PLUS_ONE_CALL_RE =
-  /(?:await\s+[\w$.]*\.(?:findUnique|findFirst|findOne|findById|findAll|findMany|find|query|execute)\s*\(|\bDB::select\s*\(|::find\s*\(|\.objects\.(?:get|filter)\s*\(|session\.query\s*\(|\w+Repository\.findBy\w*\s*\(|await\s+(?:fetch|axios\.(?:get|post|put|delete))\s*\(|\brequests\.(?:get|post)\s*\()/;
+  /(?:await\s+[\w$.]*\.(?:findUnique|findFirst|findOne|findById|findAll|findMany|find|query|execute)\s*\(|\bDB::select\s*\(|\b[A-Z][a-zA-Z0-9_]*::find\s*\(|\.objects\.(?:get|filter)\s*\(|session\.query\s*\(|\w+Repository\.findBy\w*\s*\(|await\s+(?:fetch|axios\.(?:get|post|put|delete))\s*\(|\brequests\.(?:get|post)\s*\()/;
 
 const CONCURRENCY_LIMITER_RE =
   /\b(?:pLimit|p-limit|pMap|p-map|bottleneck|semaphore|chunk|batch)\b|\.slice\s*\(\s*0\s*,/i;
 
 const PROMISE_ALL_IO_RE =
   /\b(?:fetch|axios|query|find|create|update|delete|save|insert|send|readFile|writeFile|http|request|upload|download)\b/i;
+
+const DELIMITER_PREFIX_RE =
+  /^(?:\[[^\]]*(?:[_.,:/\\]|(?<![a-zA-Z0-9])-(?![a-zA-Z0-9]))[^\]]*\]|\\[.,:/\\-]|[_.,:/\\-])(?![?*])/;
+
+function hasCatastrophicNestedQuantifier(regexBody: string): boolean {
+  if (regexBody.includes('</')) return false;
+  const nestedRe = /\((?:\?:)?([^()\\]*[+*][^()\\]*)\)[+*]/g;
+  let match: RegExpExecArray | null;
+  while ((match = nestedRe.exec(regexBody)) !== null) {
+    const inner = match[1];
+    // Mandatory non-word delimiter separating each repetition is linear (e.g., (?:[_.-][a-z]+)+)
+    if (DELIMITER_PREFIX_RE.test(inner)) continue;
+    return true;
+  }
+  return false;
+}
 
 /**
  * Analyze code for operational performance bottlenecks:
@@ -79,65 +95,67 @@ export function analyzeOpsPerformance(context: ScanFileContext): Finding[] {
   };
 
   // ── OPS-PERF-001: N+1 Query or HTTP Call Inside Loop ─────────────────────
-  const flaggedNPlusOneLines = new Set<number>();
-  for (let i = 0; i < lines.length; i++) {
-    const lineContent = lines[i];
-    const lineNum = i + 1;
-    if (!LOOP_START_RE.test(lineContent)) continue;
-    if (shouldSkipMatch(context, lineNum, 1, lineContent)) continue;
-    if (BATCH_LOOP_RE.test(lineContent)) continue;
+  if (language !== 'c' && language !== 'cpp' && language !== 'rust') {
+    const flaggedNPlusOneLines = new Set<number>();
+    for (let i = 0; i < lines.length; i++) {
+      const lineContent = lines[i];
+      const lineNum = i + 1;
+      if (!LOOP_START_RE.test(lineContent)) continue;
+      if (shouldSkipMatch(context, lineNum, 1, lineContent)) continue;
+      if (BATCH_LOOP_RE.test(lineContent)) continue;
 
-    // Collect loop body lines
-    const bodyLines: Array<{ lineNum: number; text: string }> = [];
-    if (language === 'python') {
-      const baseIndent = lineContent.length - lineContent.trimStart().length;
-      for (let j = i + 1; j < Math.min(lines.length, i + 30); j++) {
-        const nextLine = lines[j];
-        if (nextLine.trim().length === 0) continue;
-        const nextIndent = nextLine.length - nextLine.trimStart().length;
-        if (nextIndent <= baseIndent) break;
-        bodyLines.push({ lineNum: j + 1, text: nextLine });
-      }
-    } else {
-      let depth = 0;
-      let opened = false;
-      for (let j = i; j < Math.min(lines.length, i + 30); j++) {
-        const cur = lines[j];
-        for (let c = 0; c < cur.length; c++) {
-          if (cur[c] === '{') {
-            depth++;
-            opened = true;
-          } else if (cur[c] === '}') {
-            depth--;
-          }
+      // Collect loop body lines
+      const bodyLines: Array<{ lineNum: number; text: string }> = [];
+      if (language === 'python') {
+        const baseIndent = lineContent.length - lineContent.trimStart().length;
+        for (let j = i + 1; j < Math.min(lines.length, i + 30); j++) {
+          const nextLine = lines[j];
+          if (nextLine.trim().length === 0) continue;
+          const nextIndent = nextLine.length - nextLine.trimStart().length;
+          if (nextIndent <= baseIndent) break;
+          bodyLines.push({ lineNum: j + 1, text: nextLine });
         }
-        if (j > i) bodyLines.push({ lineNum: j + 1, text: cur });
-        if (opened && depth <= 0) break;
-        if (!opened && j > i + 1) break;
+      } else {
+        let depth = 0;
+        let opened = false;
+        for (let j = i; j < Math.min(lines.length, i + 30); j++) {
+          const cur = lines[j];
+          for (let c = 0; c < cur.length; c++) {
+            if (cur[c] === '{') {
+              depth++;
+              opened = true;
+            } else if (cur[c] === '}') {
+              depth--;
+            }
+          }
+          if (j > i) bodyLines.push({ lineNum: j + 1, text: cur });
+          if (opened && depth <= 0) break;
+          if (!opened && j > i + 1) break;
+        }
       }
-    }
 
-    const bodyJoined = bodyLines.map(b => b.text).join('\n');
-    if (BATCH_LOOP_RE.test(bodyJoined)) continue;
+      const bodyJoined = bodyLines.map(b => b.text).join('\n');
+      if (BATCH_LOOP_RE.test(bodyJoined)) continue;
 
-    for (const entry of bodyLines) {
-      if (flaggedNPlusOneLines.has(entry.lineNum)) continue;
-      if (shouldSkipMatch(context, entry.lineNum, 1, entry.text)) continue;
-      if (N_PLUS_ONE_CALL_RE.test(entry.text)) {
-        flaggedNPlusOneLines.add(entry.lineNum);
-        pushFinding({
-          ruleId: 'OPS-PERF-001',
-          line: entry.lineNum,
-          column: Math.max(1, entry.text.search(/\S/) + 1),
-          severity: 'high',
-          subcategory: 'n-plus-one-query',
-          title: 'N+1 Query or HTTP Call Inside Loop',
-          message:
-            'Database query or HTTP request executed inside a loop causes O(N) round trips, latency spikes, and connection pool saturation.',
-          cwe: ['CWE-1050'],
-          fixDescription:
-            'Batch lookups outside the loop using WHERE id IN (...), JOINs, eager loading, or bulk API endpoints.',
-        });
+      for (const entry of bodyLines) {
+        if (flaggedNPlusOneLines.has(entry.lineNum)) continue;
+        if (shouldSkipMatch(context, entry.lineNum, 1, entry.text)) continue;
+        if (N_PLUS_ONE_CALL_RE.test(entry.text)) {
+          flaggedNPlusOneLines.add(entry.lineNum);
+          pushFinding({
+            ruleId: 'OPS-PERF-001',
+            line: entry.lineNum,
+            column: Math.max(1, entry.text.search(/\S/) + 1),
+            severity: 'high',
+            subcategory: 'n-plus-one-query',
+            title: 'N+1 Query or HTTP Call Inside Loop',
+            message:
+              'Database query or HTTP request executed inside a loop causes O(N) round trips, latency spikes, and connection pool saturation.',
+            cwe: ['CWE-1050'],
+            fixDescription:
+              'Batch lookups outside the loop using WHERE id IN (...), JOINs, eager loading, or bulk API endpoints.',
+          });
+        }
       }
     }
   }
@@ -199,26 +217,56 @@ export function analyzeOpsPerformance(context: ScanFileContext): Finding[] {
   }
 
   // ── OPS-PERF-004: Catastrophic Backtracking Regex (ReDoS) ────────────────
-  const redosMatches = matchPattern(
-    content,
-    /(?:\/[^/\n]*\([^()\\]*[+*][^()\\]*\)[+*][^/\n]*\/|(?:new\s+RegExp|re\.compile)\s*\(\s*[r]?['"`][^'"`\n]*\([^()\\]*[+*][^()\\]*\)[+*])/g,
-  );
-  for (const m of redosMatches) {
-    if (isCommentLine(m.lineContent)) continue;
-    if (/^\s*(?:regex|pattern|message|description)\s*[:=]\s/.test(m.lineContent)) continue;
-    pushFinding({
-      ruleId: 'OPS-PERF-004',
-      line: m.line,
-      column: m.column,
-      severity: 'high',
-      subcategory: 'redos',
-      title: 'Catastrophic Backtracking Regex (ReDoS)',
-      message:
-        'Regular expression contains nested quantifiers (e.g., (a+)+) that can cause exponential backtracking and freeze worker threads on crafted input.',
-      cwe: ['CWE-1333'],
-      fixDescription:
-        'Eliminate nested quantifiers, rewrite using non-overlapping character classes, or use a linear-time regex engine like RE2.',
-    });
+  const hasRegexLiterals =
+    language === 'javascript' || language === 'typescript' || language === 'ruby';
+  const regexCtorRe =
+    /(?:new\s+RegExp|re\.compile|Pattern\.compile|regexp\.MustCompile)\s*\(\s*r?(['"`])((?:\\.|(?!\1)[^\\\n])+)\1/g;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineContent = lines[i];
+    const lineNum = i + 1;
+    if (isCommentLine(lineContent)) continue;
+    if (/^\s*(?:regex|pattern|message|description)\s*[:=]\s/.test(lineContent)) continue;
+
+    let hitCol: number | null = null;
+
+    if (hasRegexLiterals) {
+      const ranges = findRegexLiteralRanges(lineContent);
+      for (const [start, end] of ranges) {
+        const body = lineContent.slice(start + 1, end);
+        if (hasCatastrophicNestedQuantifier(body)) {
+          hitCol = start + 1;
+          break;
+        }
+      }
+    }
+
+    if (hitCol === null) {
+      regexCtorRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = regexCtorRe.exec(lineContent)) !== null) {
+        if (hasCatastrophicNestedQuantifier(m[2])) {
+          hitCol = m.index + 1;
+          break;
+        }
+      }
+    }
+
+    if (hitCol !== null) {
+      pushFinding({
+        ruleId: 'OPS-PERF-004',
+        line: lineNum,
+        column: hitCol,
+        severity: 'high',
+        subcategory: 'redos',
+        title: 'Catastrophic Backtracking Regex (ReDoS)',
+        message:
+          'Regular expression contains nested quantifiers (e.g., (a+)+) that can cause exponential backtracking and freeze worker threads on crafted input.',
+        cwe: ['CWE-1333'],
+        fixDescription:
+          'Eliminate nested quantifiers, rewrite using non-overlapping character classes, or use a linear-time regex engine like RE2.',
+      });
+    }
   }
 
   return findings;

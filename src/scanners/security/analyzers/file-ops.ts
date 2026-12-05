@@ -241,8 +241,13 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
       // Skip matches in safe AST contexts (string literals, comments, imports, type annotations)
       if (context.tree && isInSafeASTContext(context.tree, match.line, match.column)) continue;
 
-      // Skip infrastructure / daemon config files (e.g. nginx.conf `pid /tmp/nginx.pid;`) for temp-file rule
-      if (pattern.ruleId === 'SEC-FILE-003' && /\.(?:conf|cnf|ini|cfg|toml|service|socket)$/i.test(filePath)) {
+      // Skip infrastructure / daemon config files and Docker build manifests for temp-file rule
+      if (
+        pattern.ruleId === 'SEC-FILE-003' &&
+        (context.language === 'dockerfile' ||
+          /\.(?:conf|cnf|ini|cfg|toml|service|socket)$/i.test(filePath) ||
+          /(?:^|[\\/])(?:dockerfile(?:\.[^/\\]+)?|[^/\\]+\.dockerfile|(?:docker-)?compose(?:\.[^/\\]+)?\.ya?ml)$/i.test(filePath))
+      ) {
         continue;
       }
 
@@ -291,10 +296,14 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
       // For the generic ../ pattern, reduce noise – only flag if in a file ops context with user input
       if (pattern.ruleId === 'SEC-FILE-001' && pattern.confidence === 'low') {
         if (
-          !/(?:read|write|open|include|require|send|path|fs|file)\b/i.test(match.lineContent) ||
+          trimmed.startsWith('<') ||
+          !/\b(?:readFile|readFileSync|writeFile|writeFileSync|createReadStream|open|openSync|include|include_once|require|require_once|sendFile|send_file|path\.join|path\.resolve|filepath\.Join|os\.path\.join|fs\.)\b/i.test(match.lineContent) ||
           /\b(?:base_path|storage_path|resource_path|app_path|config_path|database_path|public_path|envFilePath|dotenv|process\.cwd)\b/i.test(match.lineContent) ||
           /\.env\b/.test(match.lineContent) ||
-          !/(?:req|request|params|query|body|args|input|user|GET|POST|REQUEST)\b/i.test(match.lineContent)
+          !(
+            /\b(?:req|request|params|query|body|args|user_input|userInput)\b/i.test(match.lineContent) ||
+            /\$_(?:GET|POST|REQUEST)\b/.test(match.lineContent)
+          )
         ) {
           continue;
         }
