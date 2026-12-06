@@ -129,7 +129,7 @@ const XSS_PATTERNS: XSSPattern[] = [
   // ── DOM-based XSS patterns ──
   {
     // location.hash / location.search used in DOM operations
-    regex: /(?:location\.(?:hash|search|href)|document\.(?:URL|referrer|documentURI))\s*(?:;|\))/i,
+    regex: /(?<![.\w$])(?:window\.)?location\.(?:hash|search)\s*(?:;|\))/i,
     message: 'DOM source (location/document) accessed – check for XSS if used in DOM sinks',
     severity: 'low',
     confidence: 'low',
@@ -202,8 +202,17 @@ const XSS_PATTERNS: XSSPattern[] = [
     cwe: ['CWE-79'],
   },
   {
-    // Flask/Python HTML response return with string formatting %
-    regex: /return\s+['"][^'"]*<[a-zA-Z]+[^>]*>[^'"]*['"]\s*%\s*[^;]+/i,
+    // PHP reflected XSS via HTML string appended with $_GET / $_POST / $_REQUEST
+    regex: /\$[a-zA-Z_]\w*\s*\.?=\s*['"][^'"]*<[a-zA-Z]+[^>]*>[^'"]*['"]\s*\.\s*\$_(?:GET|POST|REQUEST)\b/i,
+    message: 'PHP HTML string concatenation with unescaped request input – reflected XSS risk',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'reflected-xss',
+    cwe: ['CWE-79'],
+  },
+  {
+    // Flask/Python HTML response return with string formatting % (require real HTML tag name to skip __repr__ '<LazySettings ...>')
+    regex: /return\s+['"][^'"]*<(?:div|span|p|a|h[1-6]|ul|ol|li|table|tr|td|th|form|input|button|select|option|textarea|script|style|img|iframe|body|html|head|title|pre|code|br|hr|b|i|u|strong|em|label|section|article|header|footer|nav|main|svg)\b[^>]*>[^'"]*['"]\s*%\s*[^;]+/i,
     message: 'Python string formatting with % used to return HTML response – reflected XSS risk',
     severity: 'high',
     confidence: 'medium',
@@ -212,7 +221,7 @@ const XSS_PATTERNS: XSSPattern[] = [
   },
   {
     // Flask/Python HTML response return with f-strings
-    regex: /return\s+f['"][^'"]*<[a-zA-Z]+[^>]*>[^'"]*\{[^}]+\}[^'"]*['"]/i,
+    regex: /return\s+f['"][^'"]*<(?:div|span|p|a|h[1-6]|ul|ol|li|table|tr|td|th|form|input|button|select|option|textarea|script|style|img|iframe|body|html|head|title|pre|code|br|hr|b|i|u|strong|em|label|section|article|header|footer|nav|main|svg)\b[^>]*>[^'"]*\{[^}]+\}[^'"]*['"]/i,
     message: 'Python f-string used to return HTML response – reflected XSS risk',
     severity: 'high',
     confidence: 'medium',
@@ -221,7 +230,7 @@ const XSS_PATTERNS: XSSPattern[] = [
   },
   {
     // Flask/Python HTML response return with .format()
-    regex: /return\s+['"][^'"]*<[a-zA-Z]+[^>]*>[^'"]*['"]\.format\s*\(/i,
+    regex: /return\s+['"][^'"]*<(?:div|span|p|a|h[1-6]|ul|ol|li|table|tr|td|th|form|input|button|select|option|textarea|script|style|img|iframe|body|html|head|title|pre|code|br|hr|b|i|u|strong|em|label|section|article|header|footer|nav|main|svg)\b[^>]*>[^'"]*['"]\.format\s*\(/i,
     message: 'Python .format() used to return HTML response – reflected XSS risk',
     severity: 'high',
     confidence: 'medium',
@@ -328,6 +337,29 @@ export function analyzeXSS(context: ScanFileContext): Finding[] {
       const precedingLines = content.split('\n').slice(startContext, lineIdx).join('\n');
       const hasPrecedingSanitization = /(?:sanitizeHtml|DOMPurify|escapeHtml|escapeHTML|ensureHtmlContent|buildHtmlAndToc|sanitize|purify|htmlspecialchars|htmlentities)\s*\(/i.test(precedingLines);
       const fileHasSanitizerImportOrDef = /(?:import\s+[^;]*\b(?:sanitizeHtml|DOMPurify|ensureHtmlContent|buildHtmlAndToc)\b|function\s+sanitizeHtml\b)/i.test(content);
+
+      // Skip React <style dangerouslySetInnerHTML={{ __html: ... }}> when no request/user input is in the 5-line window
+      if (pattern.subcategory === 'react-xss' && /<style\b/i.test(match.lineContent)) {
+        const lines = content.split('\n');
+        const styleWin = lines.slice(Math.max(0, match.line - 3), Math.min(lines.length, match.line + 3)).join('\n');
+        if (!/\b(?:req|request|params|query|body|user|input)\b/i.test(styleWin)) {
+          continue;
+        }
+      }
+
+      // Skip Python __repr__/__str__ methods and Django built-in form/admin safe helpers inside mark_safe(...)
+      if (context.language === 'python') {
+        const pyLines = content.split('\n');
+        const prevPy = pyLines.slice(Math.max(0, match.line - 8), match.line).join('\n');
+        if (/def\s+__(?:repr|str)__\s*\(/.test(prevPy)) {
+          continue;
+        }
+        if (/mark_safe\s*\(/.test(match.lineContent)) {
+          if (/(?:\.as_(?:ul|p|table)\s*\(|empty_value_display|\bformat_html\s*\(|\bescape\s*\()/i.test(match.lineContent)) {
+            continue;
+          }
+        }
+      }
 
       // Skip sanitized dangerouslySetInnerHTML or insertAdjacentHTML when sanitizer helper is used in scope
       if (

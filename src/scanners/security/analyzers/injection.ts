@@ -184,9 +184,27 @@ const COMMAND_INJECTION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     message: 'PHP command execution with dynamic variable concatenation – vulnerable to command injection. Use escapeshellarg().',
   },
   {
-    // PHP eval() with dynamic concatenation or variable
-    regex: /\beval\s*\(\s*(?:['"][^'"]*['"]\s*\.\s*(?:file_get_contents|\$[a-zA-Z_]\w*)|\$[a-zA-Z_]\w*)/i,
+    // PHP eval() with dynamic concatenation or variable (skip $this->redis->eval(...) and method declarations)
+    regex: /(?<!->|::|\bfunction\s+)\beval\s*\(\s*(?:['"][^'"]*['"]\s*\.\s*(?:file_get_contents|\$[a-zA-Z_]\w*)|\$[a-zA-Z_]\w*)/i,
     message: 'PHP eval() called with dynamic content – remote code execution risk',
+  },
+  {
+    // Node.js vm.runInContext / vm.runInNewContext sandbox escape RCE
+    regex: /\bvm\.runIn(?:New)?Context\s*\(/,
+    message: 'Node.js vm.runInContext/runInNewContext is not a security sandbox – untrusted input leads to Remote Code Execution',
+  },
+];
+
+// ─── NoSQL Injection Detection ─────────────────────────────────────────────
+
+const NOSQL_INJECTION_PATTERNS: Array<{ regex: RegExp; message: string }> = [
+  {
+    regex: /\.(?:find|findOne|findOneAndUpdate|update|updateOne|updateMany|deleteOne|deleteMany|remove)\s*\(\s*\{[^}]*:\s*req\.(?:body|query|params)\b/i,
+    message: 'MongoDB/NoSQL query passes unvalidated request object into filter – vulnerable to NoSQL operator injection (CWE-943)',
+  },
+  {
+    regex: /\$where\s*:\s*(?![`"'][^`"']*["'`]\s*[,}])\S/i,
+    message: 'MongoDB $where operator with dynamic value – vulnerable to JavaScript/NoSQL injection (CWE-943)',
   },
 ];
 
@@ -393,6 +411,23 @@ export function analyzeInjection(context: ScanFileContext): Finding[] {
     },
   }));
 
+  // Run NoSQL injection detection
+  findings.push(...detectPatterns(context, NOSQL_INJECTION_PATTERNS, {
+    ruleId: 'SEC-INJ-007',
+    category: 'injection',
+    subcategory: 'nosql-injection',
+    title: 'NoSQL Operator Injection',
+    severity: 'high',
+    confidence: 'high',
+    cwe: ['CWE-943'],
+    owasp: ['A03:2021'],
+    tags: ['nosql', 'mongodb', 'injection'],
+    fix: {
+      description: 'Validate and coerce query inputs to expected scalar types (e.g. String(req.body.id)) or sanitize MongoDB $-prefixed operators.',
+      references: ['https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/05.6-Testing_for_NoSQL_Injection'],
+    },
+  }));
+
   return findings;
 }
 
@@ -436,11 +471,29 @@ function detectPatterns(
         }
       }
 
-      // For Command Injection, skip local CLI/build/dev utility scripts that do not handle external HTTP/WS input
+      // For Command Injection / vm.runInContext, skip local CLI/build/dev scripts and safe/escaped invocations
       if (meta.ruleId === 'SEC-INJ-003') {
         const isLocalScript = /(?:^|[\\/])(?:scripts?|tools?|bin|dev)[\\/]/i.test(filePath);
         const hasNetworkInput = /\b(?:req\b|request\b|app\.(?:get|post|put|delete|use)|router\.|http\.createServer|WebSocket|socket\.on|@Controller|@Get|@Post|flask|fastapi)\b/i.test(content);
         if (isLocalScript && !hasNetworkInput) continue;
+
+        if (/\bescapeshellarg\s*\(/.test(match.lineContent) || /\bR\.exec\s*\(/.test(match.lineContent)) {
+          continue;
+        }
+        if (/vm\.runIn(?:New)?Context\s*\(/.test(match.match)) {
+          const lines = content.split('\n');
+          const vmWin = lines.slice(Math.max(0, match.line - 11), Math.min(lines.length, match.line + 11)).join('\n');
+          if (!/\b(?:req|request|body|query|params)\.|safeEval\b/.test(vmWin)) {
+            continue;
+          }
+        }
+      }
+
+      // Skip Java readObject() deserialization warnings when ObjectInputFilter or resolveClass allowlist is configured
+      if (meta.ruleId === 'SEC-INJ-006' && (context.language === 'java' || context.language === 'kotlin')) {
+        if (/\b(?:setObjectInputFilter|ObjectInputFilter|resolveClass)\b/.test(content)) {
+          continue;
+        }
       }
 
       const snippet = extractSnippet(content, match.line);

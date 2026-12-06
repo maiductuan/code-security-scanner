@@ -2,6 +2,8 @@ import type { Finding, ScanResult, SourceLocation, CodeContext } from './finding
 import type { Rule } from './rule.js';
 import type { DeepScanConfig, OutputFormat } from './config.js';
 import type { Parser, Tree } from 'web-tree-sitter';
+import type { FileCodeModel } from '../core/code-model.js';
+import type { ProjectSymbolGraph } from '../core/project-graph.js';
 
 // ─── Scanner Interface ─────────────────────────────────────────────────────
 
@@ -16,6 +18,10 @@ export interface ScanFileContext {
   rules: Rule[];
   /** Absolute lowercased paths of lockfiles discovered in the current scan run */
   discoveredLockFiles?: Set<string>;
+  /** Unified multi-line AST & call-site model for the file */
+  codeModel?: FileCodeModel;
+  /** Repository-wide cross-file symbol & include graph */
+  projectGraph?: ProjectSymbolGraph | null;
 }
 
 /** Interface that all scanner engines must implement */

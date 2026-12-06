@@ -228,6 +228,8 @@ export function analyzeDbOps(context: ScanFileContext): Finding[] {
   );
   for (const m of forUpdateMatches) {
     if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
+    const preWin = getPrecedingWindow(lines, m.line, 6);
+    if (!/\bSELECT\b/i.test(preWin)) continue;
     const lockWin = `${getPrecedingWindow(lines, m.line, 8)}\n${m.lineContent}\n${getForwardWindow(lines, m.line, 4)}`;
     if (LOCK_TIMEOUT_GUARD_RE.test(lockWin)) continue;
 

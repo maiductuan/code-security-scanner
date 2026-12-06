@@ -1,0 +1,11 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+COPY . /app
+
+USER node
+
+CMD ["node", "server.js"]

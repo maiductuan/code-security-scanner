@@ -82,7 +82,7 @@ const API_SEC_PATTERNS: APISecPattern[] = [
     title: 'Server-Side Request Forgery (SSRF)',
   },
   {
-    regex: /fetch\s*\(\s*(?:req|request|params|query|body|args|input|user|url)\b/i,
+    regex: /(?<![.\w$])fetch\s*\(\s*(?:req|request|params|query|body|args|input|user|url)\b/i,
     message: 'Fetch request with user-controlled URL – vulnerable to SSRF',
     severity: 'critical',
     confidence: 'high',
@@ -221,7 +221,7 @@ const API_SEC_PATTERNS: APISecPattern[] = [
   },
   // ── Open Redirect ──
   {
-    regex: /\b(?:res\.redirect\s*\(\s*(?:req|request)\.(?:query|body|params)\b|redirect\s*\(\s*request\.(?:args|form|values|GET|POST)\b|redirect_to\s*\(?\s*params\[|http\.Redirect\s*\(\s*\w+\s*,\s*\w+\s*,\s*(?![`"'])(?:payload|redirectURL|target|url|in|r\.URL|r\.FormValue)\b)/i,
+    regex: /\b(?:res\.redirect\s*\(\s*(?:(?:req|request)\.(?:query|body|params)\b|[a-zA-Z_$][\w$]*\s*\))|redirect\s*\(\s*request\.(?:args|form|values|GET|POST)\b|redirect_to\s*\(?\s*params\[|header\s*\(\s*['"]location\s*:\s*['"]\s*\.\s*\$_(?:GET|POST|REQUEST)\b|http\.Redirect\s*\(\s*\w+\s*,\s*\w+\s*,\s*(?![`"'])(?:payload|redirectURL|target|url|in|r\.URL|r\.FormValue)\b)/i,
     message: 'Unvalidated redirect using user-controlled input – vulnerable to Open Redirect phishing attacks (CWE-601)',
     severity: 'medium',
     confidence: 'high',
@@ -286,8 +286,8 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
         ) {
           continue;
         }
-        // Skip function declarations like `function fetch(url)` or `def fetch(url)`
-        if (/(?:function\s+\w*|def\s+\w*|async\s+function\s+\w*)\s*\(\s*url\b/i.test(trimmed)) {
+        // Skip function/method declarations like `function fetch(url)`, `async fetch(request: Request)`, or `globalThis.fetch = async (input, init) =>`
+        if (/(?:(?:function|async)\s+\w*\s*\(\s*(?:url|req|request)\b|\bfetch\s*\(\s*(?:url|req|request)(?:\s*:\s*[^)]+)?\)\s*(?::\s*[^{\n]+)?\{|\bfetch\s*=\s*(?:async\s*)?\()/i.test(trimmed)) {
           continue;
         }
         // Skip client-side frontend/browser files where fetch(url) is normal client HTTP activity, not SSRF
@@ -298,11 +298,32 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
         if (/\(\s*url\b/i.test(match.match)) {
           const lines = content.split('\n');
           const preceding = lines.slice(Math.max(0, match.line - 16), match.line - 1).join('\n');
-          const isHardcodedOrConfigUrl = /(?:const|let|var)?\s*\burl\s*=\s*(?:[`"'](?:https?:\/\/|\/)|[a-zA-Z0-9_.]*(?:BASE|API|HOST|ENDPOINT|ORIGIN|URL|url|uri|config|env)[a-zA-Z0-9_.]*\s*(?:\+|`|\|\|))/i.test(preceding);
+          const isHardcodedOrConfigUrl = /(?:const|let|var)?\s*\burl\s*=\s*(?:[`"'](?:https?:\/\/|\/)|[a-zA-Z0-9_.]*(?:BASE|API|HOST|ENDPOINT|ORIGIN|URL|url|uri|config|env)[a-zA-Z0-9_.]*\s*(?:\+|`|\|\|)|new\s+URL\s*\(\s*notification\.)/i.test(preceding);
+          const isConfigHelperCall = /\b(?:getAxiosConfigWithProxy|this\.getConfig)\s*\(/.test(preceding);
           const hasRequestInputInScope = /(?:req\.|(?<!urllib\.)\brequest\.(?!urlopen|Request|urlretrieve)\b|@Query|@Body|@Param|params\b|query\b|user_input|r\.URL|flask\.request)/i.test(
             lines.slice(Math.max(0, match.line - 20), Math.min(lines.length, match.line + 2)).join('\n')
           );
-          if (isHardcodedOrConfigUrl || !hasRequestInputInScope) {
+          if (isHardcodedOrConfigUrl || (isConfigHelperCall && !/\breq\.|\brequest\.|\bparams\.|\bquery\.|\bbody\./i.test(preceding)) || !hasRequestInputInScope) {
+            continue;
+          }
+        }
+      }
+
+      // Guard local-alias res.redirect(varName) so only request-derived variables without origin/prefix checks are flagged
+      if (pattern.ruleId === 'SEC-API-003') {
+        const localRedirectMatch = match.match.match(/\bres\.redirect\s*\(\s*([a-zA-Z_$][\w$]*)\s*\)/);
+        if (localRedirectMatch) {
+          const varName = localRedirectMatch[1];
+          if (varName === 'req' || varName === 'request') {
+            // direct res.redirect(req...) without property is handled conservatively only if query/body/params present
+          }
+          const lines = content.split('\n');
+          const preWin = lines.slice(Math.max(0, match.line - 12), match.line).join('\n');
+          const varFromReqRe = new RegExp(
+            `(?:const|let|var)\\s+${varName}\\b[^=]*=\\s*[^;\\n]*(?:req\\.|request\\.|query\\.|params\\.|body\\.)`,
+          );
+          const hasStrictGuard = /\.startsWith\s*\(\s*['"]\/['"]|\.origin\s*===/.test(preWin);
+          if (!varFromReqRe.test(preWin) || hasStrictGuard) {
             continue;
           }
         }

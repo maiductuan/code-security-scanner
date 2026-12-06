@@ -17,9 +17,108 @@ const SINGLE_RECORD_SQL_WHERE_RE =
   /\bWHERE\b[\s\S]{0,120}?\b(?:[a-zA-Z_]\w*\.)?(?:id|uuid|guid|slug|email|username|user_id|code|token|key|_id)\b\s*=\s*/i;
 
 const SQL_AGGREGATE_RE =
-  /\bSELECT\s+(?:DISTINCT\s+)?(?:COUNT|SUM|AVG|MIN|MAX)\s*\(|\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\([^)]*\)[\s\S]{0,400}?\bGROUP\s+BY\b/i;
+  /\bSELECT\s+(?:DISTINCT\s+)?(?:COUNT|SUM|AVG|MIN|MAX)\s*\(|\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\([^)]*\)[\s\S]{0,1200}?\bGROUP\s+BY\b/i;
 const SQL_EXISTS_CHECK_RE = /\bSELECT\s+1\s+FROM\b[\s\S]{0,200}?\bWHERE\b[\s\S]{0,120}?=/i;
 const SQL_LIMIT_RE = /\b(?:LIMIT|ROWNUM)\b|\bFETCH\s+(?:FIRST|NEXT)\b|\bTOP\s+\d+\b/i;
+const SQL_SYSTEM_CATALOG_RE =
+  /\b(?:USER_SDO_GEOM_METADATA|information_schema|pg_catalog|pg_tables|pg_class|pg_namespace|sqlite_master|geometry_columns|spatial_ref_sys|sys\.tables|ALL_TABLES|USER_TABLES)\b/i;
+const BOUNDED_USER_SCOPED_MODELS_RE =
+  /\.(?:teamUser|backupCode|twoFactor(?:BackupCode)?|session|passkey|apiKey|device|role|permission|preference|setting)\.(?:findMany|findAll)\s*\(/i;
+
+/**
+ * Extract the SQL query body from the first SELECT string/template literal inside a call window.
+ */
+function extractSqlBody(stmtWin: string): string {
+  for (let i = 0; i < stmtWin.length; i++) {
+    const ch = stmtWin[i];
+    if (ch !== '`' && ch !== '"' && ch !== "'") continue;
+    const isTriple = (ch === '"' || ch === "'") && stmtWin.slice(i, i + 3) === ch.repeat(3);
+    const delim = isTriple ? ch.repeat(3) : ch;
+    let j = i + delim.length;
+    while (j < stmtWin.length) {
+      if (stmtWin[j] === '\\' && j + 1 < stmtWin.length) {
+        j += 2;
+        continue;
+      }
+      if (isTriple ? stmtWin.startsWith(delim, j) : stmtWin[j] === ch) {
+        const body = stmtWin.slice(i + delim.length, j);
+        if (/^\s*SELECT\b/i.test(body)) return body;
+        i = j + delim.length - 1;
+        break;
+      }
+      j++;
+    }
+    if (j >= stmtWin.length) {
+      const body = stmtWin.slice(i + delim.length);
+      if (/^\s*SELECT\b/i.test(body)) return body;
+      break;
+    }
+  }
+  return stmtWin;
+}
+
+/**
+ * Replace parenthesized SQL subqueries `(SELECT ...)` with `()` so inner
+ * `COUNT(*)` / `LIMIT 1` clauses inside scalar subqueries or LATERAL joins do
+ * not hide an unbounded outer `SELECT`.
+ */
+function stripSubqueries(sql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === '\\' && i + 1 < sql.length) {
+          i++;
+          out += sql[i];
+          i++;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '(' && /^\s*SELECT\b/i.test(sql.slice(i + 1, i + 32))) {
+      let depth = 1;
+      i++;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "'") {
+          i++;
+          while (i < sql.length) {
+            if (sql[i] === '\\' && i + 1 < sql.length) {
+              i += 2;
+              continue;
+            }
+            if (sql[i] === "'") {
+              i++;
+              break;
+            }
+            i++;
+          }
+          continue;
+        }
+        if (sql[i] === '(') depth++;
+        else if (sql[i] === ')') depth--;
+        i++;
+      }
+      out += '()';
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
 
 const NON_MODEL_PHP_FACADES = new Set([
   'Request', 'Input', 'Config', 'Cache', 'Session', 'Cookie', 'Route', 'View',
@@ -112,6 +211,12 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
       if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
       const stmtWin = getStatementWindow(lines, m.line, 12);
       if (PAGINATION_OR_BOUND_RE.test(stmtWin)) continue;
+      if (
+        BOUNDED_USER_SCOPED_MODELS_RE.test(m.lineContent) &&
+        /\bwhere\s*:[\s\S]{0,120}?\b(?:userId|user_id|teamId|team_id)\b/.test(stmtWin)
+      ) {
+        continue;
+      }
       pushFinding({
         ruleId: 'OPS-OOM-001',
         line: m.line,
@@ -134,8 +239,8 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
     for (const m of mongoMatches) {
       if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
       const afterOpen = m.lineContent.slice(m.column - 1 + m.match.length).trimStart();
-      // Skip JS Array.find callbacks like Items.find(x => ...) or Collection.find(fn)
-      if (/^(?:function\b|\(?[a-zA-Z_$][\w$]*\)?\s*=>|[a-zA-Z_$][\w$]*\s*\))/.test(afterOpen)) {
+      // Skip JS Array.find callbacks like Items.find(x => ...), Items.find(({ id }) => ...), or Collection.find(fn)
+      if (/^(?:function\b|\(\s*[\{\[]|\(?[a-zA-Z_$][\w$]*\)?\s*=>|[a-zA-Z_$][\w$]*\s*\))/.test(afterOpen)) {
         continue;
       }
       const stmtWin = getStatementWindow(lines, m.line, 10);
@@ -189,13 +294,16 @@ export function analyzeOomMemory(context: ScanFileContext): Finding[] {
   );
   for (const m of rawSqlMatches) {
     if (shouldSkipMatch(context, m.line, m.column, m.lineContent)) continue;
-    const stmtWin = getParenCallWindow(lines, m.line, 15);
-    if (!/[`"'][\s\n]*SELECT\b[\s\S]{1,500}?\bFROM\b/i.test(stmtWin)) continue;
+    const stmtWin = getParenCallWindow(lines, m.line, 50);
+    if (!/[`"'][\s\n]*SELECT\b[\s\S]{1,3000}?\bFROM\b/i.test(stmtWin)) continue;
+    const outerSql = stripSubqueries(extractSqlBody(stmtWin));
     if (
-      SQL_LIMIT_RE.test(stmtWin) ||
-      SQL_AGGREGATE_RE.test(stmtWin) ||
-      SQL_EXISTS_CHECK_RE.test(stmtWin) ||
-      SINGLE_RECORD_SQL_WHERE_RE.test(stmtWin) ||
+      SQL_LIMIT_RE.test(outerSql) ||
+      SQL_AGGREGATE_RE.test(outerSql) ||
+      SQL_EXISTS_CHECK_RE.test(outerSql) ||
+      SQL_SYSTEM_CATALOG_RE.test(outerSql) ||
+      /\bFROM\s*\(\s*\$\{[^}]+\}\s*\)/i.test(outerSql) ||
+      SINGLE_RECORD_SQL_WHERE_RE.test(outerSql) ||
       /\b(?:paginate|simplePaginate|cursorPaginate|FindInBatches|yield_per|setMaxResults)\b/i.test(stmtWin)
     ) {
       continue;

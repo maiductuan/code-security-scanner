@@ -590,9 +590,17 @@ export function isSafeSqlInterpolation(
     return true;
   }
 
+  // 1b. Safely quoted identifiers / escaped DB names or pure DDL index/extension/database management
+  if (
+    /\b(?:quote_name|quoteName|escapeId|escapeIdentifier|escapedDBName)\b/.test(lineContent) ||
+    /\b(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+(?:EXTENSION|COLLATION|DATABASE)|CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS)\b/i.test(lineContent)
+  ) {
+    return true;
+  }
+
   const lines = content.split('\n');
 
-  // 2. JS/TS template literal ${...} structural SQL variables
+  // 2. JS/TS template literal ${...} structural SQL variables or parameterized wrapper queries
   const queryWindow = lines.slice(Math.max(0, lineNumber - 1), Math.min(lines.length, lineNumber + 6)).join('\n');
   if (queryWindow.includes('${')) {
     const interpMatches = [...queryWindow.matchAll(/\$\{([^}]+)\}/g)].map((m) => m[1].trim());
@@ -601,7 +609,8 @@ export function isSafeSqlInterpolation(
       interpMatches.every((expr) =>
         /^(?:whereSql|whereClause|where|orderSql|orderBy|limitSql|joinSql|groupSql|havingSql|limIdx|offIdx|pIdx|paramIdx|idx|placeholder\w*|table|tableName|columns|fields|selectFields)$/i.test(
           expr,
-        ),
+        ) ||
+        (/^(?:query|eventQuery|baseQuery|countQuery|subQuery|cteQuery)$/i.test(expr) && /\b(?:rawQuery|queryParams|params)\b/.test(queryWindow)),
       );
     if (allSafeSqlInterp) return true;
   }

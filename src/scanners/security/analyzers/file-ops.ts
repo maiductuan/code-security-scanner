@@ -86,8 +86,18 @@ const FILE_OPS_PATTERNS: FileOpsPattern[] = [
     cwe: ['CWE-22'],
   },
   {
-    // PHP file inclusion
-    regex: /(?:include|require|include_once|require_once)\s*\(\s*\$_(?:GET|POST|REQUEST)/i,
+    // Express res.sendFile(path.resolve(..., var)) when request params/query flow into handler without confinement
+    regex: /\bres\.sendFile\s*\(\s*path\.(?:resolve|join)\s*\([^)]+\)/i,
+    message: 'res.sendFile(path.resolve/join) without directory confinement – potential path traversal risk',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'path-traversal',
+    ruleId: 'SEC-FILE-001',
+    cwe: ['CWE-22'],
+  },
+  {
+    // PHP file inclusion (with or without parentheses, direct superglobal or variable)
+    regex: /(?:include|require|include_once|require_once)\s*(?:\(\s*|\s+)(?:\$_(?:GET|POST|REQUEST)\b|\$[a-zA-Z_]\w*)/i,
     message: 'PHP file inclusion with user input – Local/Remote File Inclusion vulnerability',
     severity: 'critical',
     confidence: 'high',
@@ -204,7 +214,7 @@ const FILE_OPS_PATTERNS: FileOpsPattern[] = [
   },
   {
     // Go/Generic path traversal with variables in ReadFile/Open/etc.
-    regex: /\b(?:ioutil\.|os\.)(?:ReadFile|Open|OpenFile|Create|Remove)\b\s*\(\s*[^'"`)]*\b(?:req|request|params|query|body|args|input|user|filename|uri|url)\b/i,
+    regex: /\b(?:ioutil\.|os\.)(?:ReadFile|Open|OpenFile|Create|WriteFile|Remove)\b\s*\(\s*[^'"`)]*\b(?:req|request|params|query|body|args|input|user|filename|uri|url|payload)\b/i,
     message: 'File read/open using dynamic path – potential path traversal risk',
     severity: 'high',
     confidence: 'medium',
@@ -241,14 +251,26 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
       // Skip matches in safe AST contexts (string literals, comments, imports, type annotations)
       if (context.tree && isInSafeASTContext(context.tree, match.line, match.column)) continue;
 
-      // Skip infrastructure / daemon config files and Docker build manifests for temp-file rule
-      if (
-        pattern.ruleId === 'SEC-FILE-003' &&
-        (context.language === 'dockerfile' ||
+      // Skip infrastructure / daemon config files and Docker build manifests for temp-file rule,
+      // plus project-local ./tmp/ paths, unix sockets, and PHP tempnam followed by chmod
+      if (pattern.ruleId === 'SEC-FILE-003') {
+        if (
+          context.language === 'dockerfile' ||
           /\.(?:conf|cnf|ini|cfg|toml|service|socket)$/i.test(filePath) ||
-          /(?:^|[\\/])(?:dockerfile(?:\.[^/\\]+)?|[^/\\]+\.dockerfile|(?:docker-)?compose(?:\.[^/\\]+)?\.ya?ml)$/i.test(filePath))
-      ) {
-        continue;
+          /(?:^|[\\/])(?:dockerfile(?:\.[^/\\]+)?|[^/\\]+\.dockerfile|(?:docker-)?compose(?:\.[^/\\]+)?\.ya?ml)$/i.test(filePath)
+        ) {
+          continue;
+        }
+        if (/['"`]\.\/tmp\/|unix:\/\/\/tmp\/|CURLOPT_UNIX_SOCKET_PATH/i.test(match.lineContent)) {
+          continue;
+        }
+        if (context.language === 'php' && /\btempnam\s*\(/i.test(match.lineContent)) {
+          const phpLines = content.split('\n');
+          const nextPhp = phpLines.slice(match.line - 1, Math.min(phpLines.length, match.line + 5)).join('\n');
+          if (/\bchmod\s*\(/i.test(nextPhp)) {
+            continue;
+          }
+        }
       }
 
       // Skip comments and import/export statements
@@ -266,18 +288,32 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
         filePath.includes('webpack.') || 
         filePath.includes('tailwind.');
 
+      const isPhpLfiPattern = pattern.cwe.includes('CWE-98');
       if (
         trimmed.startsWith('import ') ||
         trimmed.startsWith('export ') ||
         trimmed.startsWith('from ') ||
         trimmed.includes('require(') ||
-        trimmed.includes('require ') ||
-        trimmed.includes('require_once ') ||
-        trimmed.includes('include ') ||
-        trimmed.includes('include_once ') ||
+        (!isPhpLfiPattern && (trimmed.includes('require ') || trimmed.includes('require_once ') || trimmed.includes('include ') || trimmed.includes('include_once '))) ||
         isConfigFile
       ) {
         continue;
+      }
+
+      // Guard PHP LFI/RFI: allow direct superglobals; for local variable $var, require assignment from $_GET/$_POST/$_REQUEST nearby without basename()/in_array()
+      if (isPhpLfiPattern) {
+        if (!/\$_(?:GET|POST|REQUEST)\b/.test(match.match)) {
+          const varMatch = match.match.match(/\$([a-zA-Z_]\w*)$/);
+          if (!varMatch) continue;
+          const varName = varMatch[1];
+          const phpLines = content.split('\n');
+          const prePhp = phpLines.slice(Math.max(0, match.line - 16), match.line).join('\n');
+          const assignsFromReq = new RegExp(`\\$${varName}\\s*=[^;\\n]*\\$_(?:GET|POST|REQUEST)\\b`).test(prePhp);
+          const hasLfiGuard = /\b(?:basename|in_array)\s*\(/.test(prePhp);
+          if (!assignsFromReq || hasLfiGuard) {
+            continue;
+          }
+        }
       }
 
       // Skip static path constants starting points
@@ -316,17 +352,40 @@ export function analyzeFileOps(context: ScanFileContext): Finding[] {
         }
       }
 
-      // For medium/high path-traversal patterns that match generic variables (not explicit req./request./$_GET),
-      // skip if path confinement (.startsWith / path.basename) is used nearby or if the 15-line window has no HTTP request input
-      if (pattern.ruleId === 'SEC-FILE-001' && pattern.confidence !== 'low') {
+      // Guard Express res.sendFile(path.resolve/join(...)): require request params/query in file without confinement
+      const isSendFilePathResolve = /res\.sendFile\s*\(\s*path\./i.test(match.match);
+      if (isSendFilePathResolve) {
+        const hasReqParamsInFile = /\b(?:params\.|req\.params|req\.query|req\.body)\b/.test(content);
+        const hasConfinement = content.includes('.startsWith(') || content.includes('basename(');
+        if (!hasReqParamsInFile || hasConfinement) {
+          continue;
+        }
+      }
+
+      if (
+        /\bsend_file\b/.test(match.match) &&
+        /\bRails\.root\.join\s*\(\s*(?:["'][^"']*["']\s*(?:,\s*["'][^"']*["']\s*)*)\)/.test(match.lineContent)
+      ) {
+        continue;
+      }
+
+      // For medium/high path-traversal patterns, skip if path confinement (.startsWith / basename) is used nearby;
+      // for generic variable names (not explicit req./request./$_GET), also require an HTTP request source in the 15-line window
+      if (pattern.ruleId === 'SEC-FILE-001' && pattern.confidence !== 'low' && !isSendFilePathResolve && !isPhpLfiPattern) {
+        const lines = content.split('\n');
+        const nearby = lines.slice(Math.max(0, match.line - 15), Math.min(lines.length, match.line + 5)).join('\n');
+        if (/\b(?:basename\s*\(|\.startsWith\s*\(|filepath\.Base\s*\(|strings\.HasPrefix\s*\()/.test(nearby)) {
+          continue;
+        }
         const hasExplicitReqSource = /(?:\b(?:req\.|request\.|params\.|query\.|body\.|r\.URL)|\$_(?:GET|POST|REQUEST))/i.test(match.lineContent);
         if (!hasExplicitReqSource) {
-          const lines = content.split('\n');
-          const nearby = lines.slice(Math.max(0, match.line - 15), Math.min(lines.length, match.line + 5)).join('\n');
-          if (/\b(?:basename\s*\(|\.startsWith\s*\()/.test(nearby)) {
-            continue;
-          }
-          const windowHasHttpSources = /(?:\b(?:req\.|request\.|r\.URL|http\.Request|params\[)|\$_(?:GET|POST|REQUEST)\b|@(?:Query|Param|Body)\b)/i.test(nearby);
+          const hasGoHttpPayload =
+            context.language === 'go' &&
+            /\bpayload\b/.test(match.lineContent) &&
+            content.includes('"net/http"');
+          const windowHasHttpSources =
+            hasGoHttpPayload ||
+            /(?:\b(?:req\.|request\.|r\.URL|http\.Request|params\[)|\$_(?:GET|POST|REQUEST)\b|@(?:Query|Param|Body)\b)/i.test(nearby);
           if (!windowHasHttpSources) {
             continue;
           }

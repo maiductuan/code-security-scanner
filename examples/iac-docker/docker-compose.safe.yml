@@ -1,0 +1,12 @@
+version: "3.9"
+
+services:
+  worker:
+    image: node:20-alpine
+    privileged: false
+    read_only: true
+    volumes:
+      - app_data:/data
+
+volumes:
+  app_data:

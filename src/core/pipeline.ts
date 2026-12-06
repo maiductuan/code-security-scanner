@@ -9,6 +9,8 @@ import { RuleEngine } from '../rules/rule-engine.js';
 import { getLanguageConfig } from '../languages/registry.js';
 import { AIValidator } from './ai-validator.js';
 import { ASTParser } from './ast-parser.js';
+import { buildFileCodeModel } from './code-model.js';
+import { buildProjectGraph, type ProjectSymbolGraph } from './project-graph.js';
 import { filterSuppressedFindings } from './suppression.js';
 import { ScanCache } from './cache.js';
 import { DEEPSCAN_VERSION } from '../version.js';
@@ -28,6 +30,7 @@ export class ScanPipeline {
   private findings: Finding[] = [];
   private seenLargeFileHashes = new Set<string>();
   private discoveredLockFiles = new Set<string>();
+  private projectGraph: ProjectSymbolGraph | null = null;
 
   constructor(config: DeepScanConfig) {
     this.config = config;
@@ -97,6 +100,12 @@ export class ScanPipeline {
     this.discoveredLockFiles = new Set(
       files.filter(f => f.isLockFile).map(f => resolve(f.path).toLowerCase()),
     );
+
+    // Step 3.5: Build lightweight cross-file symbol graph when security scanner is enabled
+    this.projectGraph =
+      this.config.scanners.security.enabled && this.scanners.some(s => s.type === 'security')
+        ? buildProjectGraph(files)
+        : null;
 
     // Step 4: Scan files concurrently with configured worker limit
     let processed = 0;
@@ -194,6 +203,18 @@ export class ScanPipeline {
     const skipAst = file.isLockFile || file.language === 'dockerfile' || file.language === 'yaml' || file.language === 'config' || content.length > 250_000;
     const tree = skipAst ? null : await this.astParser.parse(content, file.language, file.path);
 
+    const buildModel =
+      !skipAst &&
+      !file.isVendorFile &&
+      !file.isMinified &&
+      !file.isTestFile &&
+      file.language !== 'unknown' &&
+      (this.config.scanners.security.enabled || Boolean(this.config.scanners.ops?.enabled));
+
+    const codeModel = buildModel
+      ? buildFileCodeModel(content, file.path, file.language, tree)
+      : undefined;
+
     const context: ScanFileContext = {
       filePath: file.path,
       content,
@@ -203,6 +224,8 @@ export class ScanPipeline {
       config: this.config,
       rules,
       discoveredLockFiles: this.discoveredLockFiles,
+      codeModel,
+      projectGraph: this.projectGraph,
     };
 
     const fileFindings: Finding[] = [];
@@ -311,20 +334,30 @@ export class ScanPipeline {
         group.sort((a, b) => {
           const isGenericA = a.ruleId.startsWith('security/') || a.ruleId.startsWith('ops/');
           const isGenericB = b.ruleId.startsWith('security/') || b.ruleId.startsWith('ops/');
-          
+
           if (isGenericA && !isGenericB) return 1;
           if (!isGenericA && isGenericB) return -1;
-          
+
+          const isTaintA = a.ruleId.startsWith('SEC-TAINT-');
+          const isTaintB = b.ruleId.startsWith('SEC-TAINT-');
+          if (isTaintA && !isTaintB) return 1;
+          if (!isTaintA && isTaintB) return -1;
+
           const severityOrder: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
           const aSev = severityOrder[a.severity] ?? 4;
           const bSev = severityOrder[b.severity] ?? 4;
           const sevDiff = aSev - bSev;
           if (sevDiff !== 0) return sevDiff;
-          
+
           return b.message.length - a.message.length;
         });
-        
-        deduped.push(group[0]);
+
+        const winner = group[0];
+        if (!winner.taintFlow) {
+          const withFlow = group.find(g => g.taintFlow && g.taintFlow.length > 0);
+          if (withFlow) winner.taintFlow = withFlow.taintFlow;
+        }
+        deduped.push(winner);
       }
     }
 

@@ -108,10 +108,10 @@ const LOCK_FILES = new Set([
 ]);
 
 /** Vendor/third-party directory patterns */
-const VENDOR_DIR_PATTERN = /(?:^|[\\/])(?:vendor|third[_-]?party|bower_components|externals?|static[\\/]js[\\/]libs|assets[\\/]javascripts[\\/](?:date-picker|plugins))[\\/]/i;
+const VENDOR_DIR_PATTERN = /(?:^|[\\/])(?:vendor|third[_-]?party|bower_components|externals?|static[\\/]js[\\/]libs|public[\\/]libs?|assets[\\/]javascripts[\\/](?:date-picker|plugins))[\\/]/i;
 
 /** Known vendor/bundled files by filename */
-const KNOWN_VENDOR_FILES_PATTERN = /(?:^(?:jquery|lodash|underscore|backbone|angular|react\.production|vue\.global|bootstrap|popper|moment(?:\.min)?|d3|select2|sweetalert|highlight|firebug|ace|require|lte-ie7|prettify|modernizr)(?:[\.-][\w.]+)?\.js$|^(?:gmock-gtest-all|gtest-all)\.(?:cc|cpp)$)/i;
+const KNOWN_VENDOR_FILES_PATTERN = /(?:^(?:jquery|lodash|underscore|backbone|angular|react\.production|vue\.global|bootstrap|popper|moment(?:\.min)?|d3|select2|sweetalert|highlight|prism|firebug|ace|require|lte-ie7|prettify|modernizr)(?:[\.-][\w.]+)?\.js$|^(?:gmock-gtest-all|gtest-all)\.(?:cc|cpp)$)/i;
 
 /** Minified or bundled file patterns */
 const MINIFIED_PATTERN = /\.(?:min|bundle|chunk)\.(?:js|css)$/i;

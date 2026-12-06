@@ -468,9 +468,10 @@ export function analyzeSecrets(context: ScanFileContext): Finding[] {
     findings.push(...detectSecretPattern(content, filePath, pattern));
   }
 
-  // Run private key patterns — skip code unit test files (e.g. *Test.kt, *Tests.swift RFC test vectors),
-  // but ALWAYS scan standalone .pem/.key/.conf files even inside test/certs/
-  if (!inTestFile || context.language === 'config') {
+  // Run private key patterns — skip code unit test/integration/fixture files (e.g. *Test.kt, *Tests.swift, integration/*/privkey.pem),
+  // while still scanning production standalone .pem/.key files
+  const isManualTestCertPath = /(?:^|[\\/])manual-test[^\\/]*[\\/]/i.test(filePath);
+  if ((!inTestFile || context.language === 'config') && !(inTestFile && context.language === 'config') && !isManualTestCertPath) {
     for (const pattern of PRIVATE_KEY_PATTERNS) {
       findings.push(...detectSecretPattern(content, filePath, pattern));
     }
@@ -569,6 +570,17 @@ function detectSecretPattern(source: string, filePath: string, pattern: SecretPa
       const secretValueMatch = match.match.match(/(?:\|\||\?\?|[=:,])\s*['"]([^'"]+)['"]\s*\)?$/);
       if (secretValueMatch) {
         const secretValue = secretValueMatch[1];
+        // Skip i18n translation/message keys like 'label.password', 'auth.new-password'
+        if (/^(?:label|msg|message|error|errors|auth|form|field|ui|i18n|common|validation|placeholder|title|heading|button|aria)\.[a-z0-9_.-]+$/i.test(secretValue)) {
+          continue;
+        }
+        // Skip schema/enum type constants like FieldTypePassword = "password", MFAMethodPassword = "password"
+        if (
+          /^(?:password|passwd|secret|token|credential|api_?key)$/i.test(secretValue) &&
+          /(?:Field(?:Type|Name)|MFAMethod|Column|Key|Prop|Attr|Type)[A-Z0-9_]*\s*[:=]/i.test(match.lineContent)
+        ) {
+          continue;
+        }
         if (shannonEntropy(secretValue) < 2.0) {
           continue;
         }

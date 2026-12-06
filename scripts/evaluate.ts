@@ -356,7 +356,535 @@ const EXPECTED_VULNERABILITIES: ExpectedVulnerability[] = [
     file: "node-backend/controllers/paymentController.js",
     line: 36,
     category: "db-operations",
-    description: "Manual BEGIN transaction missing ROLLBACK handler"
+    message: "Manual BEGIN transaction missing ROLLBACK handler"
+  },
+
+  // ─── Extended Node.js / TypeScript (Core Arch v2, XSS, API Sec, Ops) ─────
+  {
+    id: "node-ast-nosqli",
+    language: "javascript",
+    file: "node-backend/controllers/nosqlController.ts",
+    line: 6,
+    category: "injection",
+    description: "Multi-line MongoDB NoSQL operator injection (SEC-INJ-007)"
+  },
+  {
+    id: "node-ast-sqli",
+    language: "javascript",
+    file: "node-backend/controllers/nosqlController.ts",
+    line: 16,
+    category: "injection",
+    description: "Multi-line dynamic SQL template literal injection (SEC-INJ-001)"
+  },
+  {
+    id: "node-nosql-where",
+    language: "javascript",
+    file: "node-backend/controllers/nosqlController.ts",
+    line: 24,
+    category: "injection",
+    description: "MongoDB $where operator JavaScript injection"
+  },
+  {
+    id: "node-cross-file-ssrf",
+    language: "javascript",
+    file: "node-backend/controllers/taintFlowController.ts",
+    line: 8,
+    category: "api-security",
+    description: "Cross-file tainted URL passed into fetchRemoteReport SSRF sink"
+  },
+  {
+    id: "node-destructured-redirect",
+    language: "javascript",
+    file: "node-backend/controllers/taintFlowController.ts",
+    line: 16,
+    category: "api-security",
+    description: "Open Redirect via destructured req.query.next"
+  },
+  {
+    id: "node-path-sendfile",
+    language: "javascript",
+    file: "node-backend/controllers/taintFlowController.ts",
+    line: 22,
+    category: "file-ops",
+    description: "Path Traversal via res.sendFile(path.resolve(...))"
+  },
+  {
+    id: "node-vm-rce",
+    language: "javascript",
+    file: "node-backend/controllers/taintFlowController.ts",
+    line: 29,
+    category: "injection",
+    description: "Code Injection via vm.runInContext with request body"
+  },
+  {
+    id: "node-angular-bypass-xss",
+    language: "javascript",
+    file: "node-backend/controllers/frontendXssComponent.ts",
+    line: 8,
+    category: "xss",
+    description: "Angular DomSanitizer.bypassSecurityTrustHtml on dynamic input"
+  },
+  {
+    id: "node-dom-docwrite",
+    language: "javascript",
+    file: "node-backend/controllers/frontendXssComponent.ts",
+    line: 14,
+    category: "xss",
+    description: "DOM XSS via direct document.write call"
+  },
+  {
+    id: "node-dom-outerhtml",
+    language: "javascript",
+    file: "node-backend/controllers/frontendXssComponent.ts",
+    line: 20,
+    category: "xss",
+    description: "DOM XSS via raw outerHTML assignment"
+  },
+  {
+    id: "node-api-cors-wildcard",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 7,
+    category: "api-security",
+    description: "Permissive Access-Control-Allow-Origin wildcard header"
+  },
+  {
+    id: "node-secret-env-fallback",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 14,
+    category: "secrets",
+    description: "Hardcoded DB_PASSWORD fallback secret in process.env expression"
+  },
+  {
+    id: "node-deser-unserialize",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 21,
+    category: "injection",
+    description: "Insecure object deserialization via node-serialize"
+  },
+  {
+    id: "node-eval-new-function",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 28,
+    category: "injection",
+    description: "Dynamic code execution via new Function()"
+  },
+  {
+    id: "node-crypto-des-ecb",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 35,
+    category: "crypto",
+    description: "Weak encryption cipher algorithm (des-ecb)"
+  },
+  {
+    id: "node-crypto-tls-disabled",
+    language: "javascript",
+    file: "node-backend/controllers/apiSecurityController.js",
+    line: 42,
+    category: "crypto",
+    description: "TLS certificate validation disabled (rejectUnauthorized: false)"
+  },
+  {
+    id: "node-ops-promise-all",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 6,
+    category: "ops-performance",
+    description: "Unbounded Promise.all fan-out over dynamic collection"
+  },
+  {
+    id: "node-ops-redos",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 12,
+    category: "ops-performance",
+    description: "Catastrophic backtracking ReDoS regular expression"
+  },
+  {
+    id: "node-ops-axios-timeout",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 19,
+    category: "timeout-resilience",
+    description: "Axios client instance created via axios.create() without timeout"
+  },
+  {
+    id: "node-ops-interval-leak",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 25,
+    category: "resource-leaks",
+    description: "Uncleaned setInterval timer leak without clearInterval"
+  },
+  {
+    id: "node-ops-prisma-leak",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 32,
+    category: "resource-leaks",
+    description: "Per-request PrismaClient instantiation inside handler"
+  },
+  {
+    id: "node-ops-pool-config",
+    language: "javascript",
+    file: "node-backend/controllers/opsResilienceController.js",
+    line: 40,
+    category: "db-operations",
+    description: "Database Pool configured without max pool size or connection timeout"
+  },
+
+  // ─── Extended Python (Security + Ops) ─────────────────────────────────────
+  {
+    id: "py-cmdi-subprocess",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 12,
+    category: "injection",
+    description: "Command Injection via subprocess.Popen(shell=True)"
+  },
+  {
+    id: "py-ssti-jinja",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 18,
+    category: "injection",
+    description: "Server-Side Template Injection via render_template_string"
+  },
+  {
+    id: "py-deser-pickle",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 23,
+    category: "injection",
+    description: "Insecure deserialization via pickle.loads()"
+  },
+  {
+    id: "py-deser-yaml",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 28,
+    category: "injection",
+    description: "Insecure YAML deserialization via yaml.unsafe_load()"
+  },
+  {
+    id: "py-ssrf-requests",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 34,
+    category: "api-security",
+    description: "SSRF in requests.get() with user-controlled URL"
+  },
+  {
+    id: "py-path-open",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 39,
+    category: "file-ops",
+    description: "Path Traversal in open() with request argument"
+  },
+  {
+    id: "py-crypto-md5",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 45,
+    category: "crypto",
+    description: "Weak cryptographic hash via hashlib.md5()"
+  },
+  {
+    id: "py-crypto-tls",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 50,
+    category: "crypto",
+    description: "Disabled TLS certificate verification (verify=False)"
+  },
+  {
+    id: "py-secret-getenv",
+    language: "python",
+    file: "python-app/security_extended.py",
+    line: 55,
+    category: "secrets",
+    description: "Hardcoded secret fallback in os.getenv()"
+  },
+  {
+    id: "py-ops-io-in-tx",
+    language: "python",
+    file: "python-app/ops_extended.py",
+    line: 8,
+    category: "db-operations",
+    description: "External HTTP I/O inside Django transaction.atomic()"
+  },
+  {
+    id: "py-ops-django-all",
+    language: "python",
+    file: "python-app/ops_extended.py",
+    line: 13,
+    category: "oom-memory",
+    description: "Unbounded Django ORM Order.objects.all() query"
+  },
+  {
+    id: "py-ops-n-plus-one",
+    language: "python",
+    file: "python-app/ops_extended.py",
+    line: 20,
+    category: "ops-performance",
+    description: "N+1 ORM query inside Python loop"
+  },
+
+  // ─── Extended Go ──────────────────────────────────────────────────────────
+  {
+    id: "go-sqli-sprintf",
+    language: "go",
+    file: "go-service/handlers_vuln.go",
+    line: 12,
+    category: "injection",
+    description: "SQL Injection via fmt.Sprintf in Go query"
+  },
+  {
+    id: "go-cmdi-sh",
+    language: "go",
+    file: "go-service/handlers_vuln.go",
+    line: 19,
+    category: "injection",
+    description: "Command Injection via exec.Command(\"sh\", \"-c\", ...)"
+  },
+  {
+    id: "go-open-redirect",
+    language: "go",
+    file: "go-service/handlers_vuln.go",
+    line: 26,
+    category: "api-security",
+    description: "Open Redirect in Go http.Redirect with query parameter"
+  },
+  {
+    id: "go-secret-db-pass",
+    language: "go",
+    file: "go-service/handlers_vuln.go",
+    line: 32,
+    category: "secrets",
+    description: "Hardcoded database password in Go source"
+  },
+
+  // ─── Extended Java ────────────────────────────────────────────────────────
+  {
+    id: "java-cmdi-exec",
+    language: "java",
+    file: "java-app/SecurityService.java",
+    line: 10,
+    category: "injection",
+    description: "Command Injection via Runtime.getRuntime().exec()"
+  },
+  {
+    id: "java-deser-readobject",
+    language: "java",
+    file: "java-app/SecurityService.java",
+    line: 17,
+    category: "injection",
+    description: "Insecure Java deserialization via ObjectInputStream.readObject()"
+  },
+  {
+    id: "java-crypto-des-ecb",
+    language: "java",
+    file: "java-app/SecurityService.java",
+    line: 23,
+    category: "crypto",
+    description: "Weak Cipher.getInstance DES/ECB mode"
+  },
+  {
+    id: "java-crypto-md5",
+    language: "java",
+    file: "java-app/SecurityService.java",
+    line: 29,
+    category: "crypto",
+    description: "Weak cryptographic hash via DigestUtils.md5Hex()"
+  },
+  {
+    id: "java-secret-db-pass",
+    language: "java",
+    file: "java-app/SecurityService.java",
+    line: 35,
+    category: "secrets",
+    description: "Hardcoded database password in Java source"
+  },
+
+  // ─── Extended PHP (Core + Cross-File Include) ─────────────────────────────
+  {
+    id: "php-cmdi-shellexec",
+    language: "php",
+    file: "php-app/app/Http/Controllers/SecurityController.php",
+    line: 10,
+    category: "injection",
+    description: "Command Injection via shell_exec() with $_GET input"
+  },
+  {
+    id: "php-deser-unserialize",
+    language: "php",
+    file: "php-app/app/Http/Controllers/SecurityController.php",
+    line: 17,
+    category: "injection",
+    description: "PHP Object Injection via unserialize($_POST)"
+  },
+  {
+    id: "php-crypto-magic-hash",
+    language: "php",
+    file: "php-app/app/Http/Controllers/SecurityController.php",
+    line: 24,
+    category: "crypto",
+    description: "PHP md5() loose comparison (==) magic hash vulnerability"
+  },
+  {
+    id: "php-xss-echo",
+    language: "php",
+    file: "php-app/app/Http/Controllers/SecurityController.php",
+    line: 31,
+    category: "xss",
+    description: "Reflected XSS via unescaped echo $_GET"
+  },
+  {
+    id: "php-cross-file-include",
+    language: "php",
+    file: "php-app/app/Legacy/include_entry.php",
+    line: 6,
+    category: "file-ops",
+    description: "Cross-file PHP Local/Remote File Inclusion via included variable"
+  },
+
+  // ─── Ruby / Rails Application ─────────────────────────────────────────────
+  {
+    id: "ruby-rails-sqli",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 6,
+    category: "injection",
+    description: "Rails ActiveRecord User.where() SQL interpolation"
+  },
+  {
+    id: "ruby-marshal-load",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 12,
+    category: "injection",
+    description: "Insecure Ruby deserialization via Marshal.load()"
+  },
+  {
+    id: "ruby-mass-assignment",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 18,
+    category: "injection",
+    description: "Rails mass assignment bypass via params.permit!"
+  },
+  {
+    id: "ruby-path-sendfile",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 25,
+    category: "file-ops",
+    description: "Path Traversal in Rails send_file with dynamic variable"
+  },
+  {
+    id: "ruby-crypto-md5",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 31,
+    category: "crypto",
+    description: "Weak Digest::MD5 hashing in Ruby"
+  },
+  {
+    id: "ruby-secret-api",
+    language: "ruby",
+    file: "ruby-app/app/controllers/users_controller.rb",
+    line: 37,
+    category: "secrets",
+    description: "Hardcoded API secret in Ruby controller"
+  },
+
+  // ─── C# / .NET Application ────────────────────────────────────────────────
+  {
+    id: "csharp-ef-sqli",
+    language: "csharp",
+    file: "csharp-app/Controllers/AccountController.cs",
+    line: 12,
+    category: "injection",
+    description: "Entity Framework FromSqlRaw SQL interpolation"
+  },
+  {
+    id: "csharp-binary-formatter",
+    language: "csharp",
+    file: "csharp-app/Controllers/AccountController.cs",
+    line: 19,
+    category: "injection",
+    description: "Insecure .NET deserialization via BinaryFormatter.Deserialize()"
+  },
+  {
+    id: "csharp-crypto-md5",
+    language: "csharp",
+    file: "csharp-app/Controllers/AccountController.cs",
+    line: 26,
+    category: "crypto",
+    description: "Weak MD5 hash used on password in C#"
+  },
+  {
+    id: "csharp-secret-db-pass",
+    language: "csharp",
+    file: "csharp-app/Controllers/AccountController.cs",
+    line: 33,
+    category: "secrets",
+    description: "Hardcoded database password in C# controller"
+  },
+
+  // ─── Docker / IaC Manifests ───────────────────────────────────────────────
+  {
+    id: "iac-docker-root-user",
+    language: "iac",
+    file: "iac-docker/Dockerfile",
+    line: 1,
+    category: "auth",
+    description: "Container executes runtime CMD without non-root USER"
+  },
+  {
+    id: "iac-docker-env-secret",
+    language: "iac",
+    file: "iac-docker/Dockerfile",
+    line: 6,
+    category: "secrets",
+    description: "Hardcoded API_SECRET baked into Dockerfile ENV layer"
+  },
+  {
+    id: "iac-docker-remote-add",
+    language: "iac",
+    file: "iac-docker/Dockerfile",
+    line: 9,
+    category: "api-security",
+    description: "Unverified remote tarball fetched with Dockerfile ADD"
+  },
+  {
+    id: "iac-docker-curl-sh",
+    language: "iac",
+    file: "iac-docker/Dockerfile",
+    line: 12,
+    category: "injection",
+    description: "Untrusted remote script piped into bash in Dockerfile RUN"
+  },
+  {
+    id: "iac-compose-privileged",
+    language: "iac",
+    file: "iac-docker/docker-compose.yml",
+    line: 7,
+    category: "auth",
+    description: "Docker Compose service runs with privileged: true"
+  },
+  {
+    id: "iac-compose-docker-sock",
+    language: "iac",
+    file: "iac-docker/docker-compose.yml",
+    line: 10,
+    category: "auth",
+    description: "Docker socket (/var/run/docker.sock) mounted into container"
   }
 ];
 
@@ -389,6 +917,9 @@ async function run() {
 
   const rawJsonPath = resolve(process.cwd(), 'evaluation-raw.json');
   const examplesDir = resolve(process.cwd(), 'examples');
+
+  // Clear stale .deepscan cache so evaluate always reflects the current scanner build
+  rmSync(resolve(examplesDir, '.deepscan'), { recursive: true, force: true });
 
   // 1. Run the scanner
   console.log('Running scan on examples directory...');
@@ -503,7 +1034,7 @@ async function run() {
   const f1 = (precision + recall) > 0 ? (2 * precision * recall) / (precision + recall) : 0;
 
   // Language stats
-  const languages = ['javascript', 'python', 'go', 'java', 'php'];
+  const languages = ['javascript', 'python', 'go', 'java', 'php', 'ruby', 'csharp', 'iac'];
   const langStats: Record<string, { expected: number; tp: number; fn: number; fp: number; recall: number }> = {};
 
   languages.forEach(lang => {
@@ -518,6 +1049,9 @@ async function run() {
       if (lang === 'go') return fp.file.includes('go-service');
       if (lang === 'java') return fp.file.includes('java-app');
       if (lang === 'php') return fp.file.includes('php-app');
+      if (lang === 'ruby') return fp.file.includes('ruby-app');
+      if (lang === 'csharp') return fp.file.includes('csharp-app');
+      if (lang === 'iac') return fp.file.includes('iac-docker');
       return false;
     }).length;
 
@@ -539,6 +1073,12 @@ async function run() {
   summaryText += `Recall (Detection Rate):  ${recall.toFixed(1)}%\n`;
   summaryText += `Precision:                ${precision.toFixed(1)}%\n`;
   summaryText += `F1 Score:                 ${f1.toFixed(1)}%\n`;
+
+  summaryText += '\n--- PER-ECOSYSTEM BREAKDOWN ---\n';
+  languages.forEach(lang => {
+    const stat = langStats[lang];
+    summaryText += `${lang.padEnd(10)} Expected=${String(stat.expected).padStart(3)} | TP=${String(stat.tp).padStart(3)} | FN=${stat.fn} | FP=${stat.fp} | Recall=${stat.recall.toFixed(1)}%\n`;
+  });
 
   if (fnCount > 0) {
     summaryText += '\n--- MISSED VULNERABILITIES (FN) ---\n';
@@ -570,6 +1110,10 @@ async function run() {
 
   // Cleanup
   rmSync(rawJsonPath, { force: true });
+
+  if (fnCount > 0 || fpCount > 0) {
+    process.exit(1);
+  }
 }
 
 function generateHtmlReport(
@@ -578,11 +1122,14 @@ function generateHtmlReport(
 ): string {
   const formatPercentage = (val: number) => val.toFixed(1) + '%';
   const getLanguageLabel = (lang: string) => {
-    if (lang === 'javascript') return 'Node.js / JavaScript';
+    if (lang === 'javascript') return 'Node.js / JavaScript / TS';
     if (lang === 'python') return 'Python';
     if (lang === 'go') return 'Go';
     if (lang === 'java') return 'Java';
     if (lang === 'php') return 'PHP';
+    if (lang === 'ruby') return 'Ruby';
+    if (lang === 'csharp') return 'C# / .NET';
+    if (lang === 'iac') return 'Docker / IaC';
     return lang;
   };
 
@@ -801,6 +1348,9 @@ function generateHtmlReport(
     .lang-go { background: rgba(6, 182, 212, 0.15); color: #22d3ee; }
     .lang-java { background: rgba(239, 68, 68, 0.15); color: #f87171; }
     .lang-php { background: rgba(139, 92, 246, 0.15); color: #a78bfa; }
+    .lang-ruby { background: rgba(244, 63, 94, 0.15); color: #fb7185; }
+    .lang-csharp { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+    .lang-iac { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
 
     .status {
       display: inline-flex;
@@ -880,7 +1430,7 @@ function generateHtmlReport(
         <p>Calculated F1-Score and scanner verification analysis report</p>
       </div>
       <div class="badge-scan">
-        Monorepo Benchmark v1.0
+        Monorepo Benchmark v2.0
       </div>
     </header>
 

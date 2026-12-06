@@ -17,6 +17,7 @@ import { analyzeCrypto } from './analyzers/crypto.js';
 import { analyzeFileOps } from './analyzers/file-ops.js';
 import { analyzeAPISec } from './analyzers/api-sec.js';
 import { analyzeIaC } from './analyzers/iac.js';
+import { analyzeAstStructural } from './analyzers/ast-structural.js';
 
 // ─── Analyzer Registry ────────────────────────────────────────────────────
 
@@ -35,18 +36,100 @@ const ANALYZERS: SecurityAnalyzer[] = [
   { name: 'file-ops', analyze: analyzeFileOps },
   { name: 'api-sec', analyze: analyzeAPISec },
   { name: 'iac', analyze: analyzeIaC },
+  { name: 'ast-structural', analyze: analyzeAstStructural },
 ];
 
-const TAINT_METADATA: Record<string, { severity: Severity; cwe: string[]; title: string }> = {
-  code_injection: { severity: 'critical', cwe: ['CWE-94'], title: 'Code Injection via Taint Flow' },
-  command_injection: { severity: 'critical', cwe: ['CWE-78'], title: 'Command Injection via Taint Flow' },
-  sql_injection: { severity: 'critical', cwe: ['CWE-89'], title: 'SQL Injection via Taint Flow' },
-  xss: { severity: 'high', cwe: ['CWE-79'], title: 'Cross-Site Scripting (XSS) via Taint Flow' },
-  path_traversal: { severity: 'high', cwe: ['CWE-22'], title: 'Path Traversal via Taint Flow' },
-  deserialization: { severity: 'critical', cwe: ['CWE-502'], title: 'Insecure Deserialization via Taint Flow' },
-  buffer_overflow: { severity: 'high', cwe: ['CWE-120'], title: 'Buffer Overflow via Taint Flow' },
-  format_string: { severity: 'high', cwe: ['CWE-134'], title: 'Format String Vulnerability via Taint Flow' },
-  file_inclusion: { severity: 'critical', cwe: ['CWE-98'], title: 'File Inclusion via Taint Flow' },
+const NON_PROD_TAINT_PATH_RE =
+  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|samples?|playgrounds?|docs_src|scripts?|tools?)[\\/]/i;
+
+const TAINT_METADATA: Record<
+  string,
+  { ruleId: string; category: string; severity: Severity; cwe: string[]; title: string }
+> = {
+  code_injection: {
+    ruleId: 'SEC-TAINT-CMDI',
+    category: 'injection',
+    severity: 'critical',
+    cwe: ['CWE-94'],
+    title: 'Code Injection via Taint Flow',
+  },
+  command_injection: {
+    ruleId: 'SEC-TAINT-CMDI',
+    category: 'injection',
+    severity: 'critical',
+    cwe: ['CWE-78'],
+    title: 'Command Injection via Taint Flow',
+  },
+  sql_injection: {
+    ruleId: 'SEC-TAINT-SQLI',
+    category: 'injection',
+    severity: 'critical',
+    cwe: ['CWE-89'],
+    title: 'SQL Injection via Taint Flow',
+  },
+  nosql_injection: {
+    ruleId: 'SEC-TAINT-NOSQL',
+    category: 'injection',
+    severity: 'high',
+    cwe: ['CWE-943'],
+    title: 'NoSQL Operator Injection via Taint Flow',
+  },
+  xss: {
+    ruleId: 'SEC-TAINT-XSS',
+    category: 'xss',
+    severity: 'high',
+    cwe: ['CWE-79'],
+    title: 'Cross-Site Scripting (XSS) via Taint Flow',
+  },
+  ssrf: {
+    ruleId: 'SEC-TAINT-SSRF',
+    category: 'api-security',
+    severity: 'critical',
+    cwe: ['CWE-918'],
+    title: 'Server-Side Request Forgery (SSRF) via Taint Flow',
+  },
+  open_redirect: {
+    ruleId: 'SEC-TAINT-REDIRECT',
+    category: 'api-security',
+    severity: 'medium',
+    cwe: ['CWE-601'],
+    title: 'Open Redirect via Taint Flow',
+  },
+  path_traversal: {
+    ruleId: 'SEC-TAINT-PATH',
+    category: 'file-ops',
+    severity: 'high',
+    cwe: ['CWE-22'],
+    title: 'Path Traversal via Taint Flow',
+  },
+  file_inclusion: {
+    ruleId: 'SEC-TAINT-PATH',
+    category: 'file-ops',
+    severity: 'critical',
+    cwe: ['CWE-98'],
+    title: 'File Inclusion via Taint Flow',
+  },
+  deserialization: {
+    ruleId: 'SEC-TAINT-DESER',
+    category: 'injection',
+    severity: 'critical',
+    cwe: ['CWE-502'],
+    title: 'Insecure Deserialization via Taint Flow',
+  },
+  buffer_overflow: {
+    ruleId: 'SEC-TAINT-CMDI',
+    category: 'injection',
+    severity: 'high',
+    cwe: ['CWE-120'],
+    title: 'Buffer Overflow via Taint Flow',
+  },
+  format_string: {
+    ruleId: 'SEC-TAINT-CMDI',
+    category: 'injection',
+    severity: 'high',
+    cwe: ['CWE-134'],
+    title: 'Format String Vulnerability via Taint Flow',
+  },
 };
 
 // ─── Security Scanner Class ───────────────────────────────────────────────
@@ -97,37 +180,49 @@ export class SecurityScanner extends BaseScanner implements IScanner {
       }
     }
 
-    // Run taint flow analysis if deep analysis is enabled
-    if (context.config?.deep) {
+    // Run function-scoped & cross-file taint flow analysis by default (skip non-production/test/sample dirs)
+    if (!NON_PROD_TAINT_PATH_RE.test(context.filePath)) {
       try {
-        const taintResults = analyzeTaintFlow(context.content, context.filePath, context.language, context.tree);
+        const taintResults = analyzeTaintFlow(
+          context.content,
+          context.filePath,
+          context.language,
+          context.tree,
+          {
+            codeModel: context.codeModel,
+            projectGraph: context.projectGraph,
+            includeEnvSources: Boolean(context.config?.deep),
+          },
+        );
         for (const res of taintResults) {
           if (!res.hasTaintedSink || res.flow.length === 0) continue;
           const sinkStep = res.flow[res.flow.length - 1];
           const loc = sinkStep.location;
           const meta = TAINT_METADATA[res.sinkType] || {
+            ruleId: `SEC-TAINT-${res.sinkType.toUpperCase()}`,
+            category: 'injection',
             severity: 'high' as Severity,
             cwe: [],
             title: `Taint Flow: ${res.sinkType.replace(/_/g, ' ').toUpperCase()}`,
           };
 
           const finding = createFinding({
-            ruleId: `security/taint-${res.sinkType.replace(/_/g, '-')}`,
+            ruleId: meta.ruleId,
             scanner: 'security',
             severity: meta.severity,
             confidence: 'high',
-            category: 'taint-flow',
+            category: meta.category,
             subcategory: res.sinkType,
             title: meta.title,
-            message: `Tainted data from source "${res.sourceType}" reaches sink "${res.sinkType}" via propagator.`,
+            message: `Tainted data from source "${res.sourceType}" reaches sink "${res.sinkType}" (${sinkStep.label}).`,
             filePath: context.filePath,
-            lineNumber: loc.startLine,
+            lineNumber: loc.file === context.filePath ? loc.startLine : res.flow[Math.max(0, res.flow.length - 2)].location.startLine,
             column: loc.startColumn,
             snippet: loc.snippet,
             cwe: meta.cwe,
             owasp: ['A03:2021'],
             fix: {
-              description: `Sanitize the tainted value before passing it to ${res.sinkType}.`,
+              description: `Sanitize or validate the tainted value before passing it to ${res.sinkType}.`,
               references: [],
             },
             tags: ['taint-flow', 'security'],

@@ -12,6 +12,9 @@ import { analyzeFileOps } from '../../src/scanners/security/analyzers/file-ops.j
 import { analyzeAuth } from '../../src/scanners/security/analyzers/auth.js';
 import { analyzeAPISec } from '../../src/scanners/security/analyzers/api-sec.js';
 import { analyzeIaC } from '../../src/scanners/security/analyzers/iac.js';
+import { analyzeOomMemory } from '../../src/scanners/ops/analyzers/oom-memory.js';
+import { analyzeDbOps } from '../../src/scanners/ops/analyzers/db-ops.js';
+import { analyzeOpsPerformance } from '../../src/scanners/ops/analyzers/performance-ops.js';
 import { analyzeMetrics, calculateMetrics } from '../../src/scanners/quality/analyzers/metrics.js';
 import { analyzeDuplication } from '../../src/scanners/quality/analyzers/duplication.js';
 import { SecurityScanner } from '../../src/scanners/security/index.js';
@@ -1552,6 +1555,186 @@ export function checkSink(sinkCall: string, line: string) {
         rules: [],
       });
       expect(cookieFindings.some(f => f.ruleId === 'SEC-AUTH-003')).toBe(true);
+    });
+  });
+
+  describe('Round 12: 30-Large-Repo Benchmark FP Elimination & Missed-Issue Coverage', () => {
+    it('should eliminate production False Positives across XSS, SSRF, OOM, DB-Ops, Perf, Secrets, FileOps, and Injection', () => {
+      // 1. Python __repr__ '<LazySettings ...>' & Django mark_safe safe helpers
+      const djangoCode = `
+class LazySettings:
+    def __repr__(self):
+        return '<LazySettings "%(settings_module)s">' % {"settings_module": self._wrapped}
+def render_errors(field):
+    return mark_safe(field.errors.as_ul())
+`;
+      expect(analyzeXSS({ content: djangoCode, filePath: 'django/conf/__init__.py', language: 'python', rules: [] })).toHaveLength(0);
+
+      // 2. React <style dangerouslySetInnerHTML> without request input & location.href inside new URL()
+      const tsxSafe = `
+import React from 'react';
+export function ChartStyle() {
+  return <style dangerouslySetInnerHTML={{ __html: '.a { color: red; }' }} />;
+}
+export function checkLink(a) {
+  const url = new URL(a.getAttribute('href'), window.location.href);
+  return url.pathname;
+}
+`;
+      expect(analyzeXSS({ content: tsxSafe, filePath: 'components/chart.tsx', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      // 3. Bun.serve / Worker fetch(request) method declarations & notification proxy axios helper
+      const ssrSafe = `
+export default {
+  async fetch(request: Request) {
+    return new Response('ok');
+  }
+};
+async function sendNotice(notification) {
+  const url = new URL(notification.endpoint);
+  await axios.post(url, { text: 'hello' }, this.getAxiosConfigWithProxy({}));
+}
+`;
+      expect(analyzeAPISec({ content: ssrSafe, filePath: 'server/worker.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      // 4. OPS-OOM-001: destructured Array.find, system catalogs, bounded per-user Prisma models
+      const oomSafe = `
+const found = GROUPED_DOMAINS.find(({ domain }) => domain === label);
+const teams = await prisma.client.teamUser.findMany({ where: { userId } });
+const tables = await db.query('SELECT * FROM information_schema.tables');
+`;
+      expect(analyzeOomMemory({ content: oomSafe, filePath: 'src/lib/auth.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      // 5. OPS-DB-003: Laravel standalone SQL grammar return & OPS-PERF-001 retry loop
+      const laravelGrammar = `<?php
+class Grammar {
+  public function compileLock($value) {
+    return $value ? 'for update' : 'lock in share mode';
+  }
+}`;
+      expect(analyzeDbOps({ content: laravelGrammar, filePath: 'src/Grammar.php', language: 'php', rules: [] })).toHaveLength(0);
+
+      const retryLoop = `
+for (let attempt = 0; attempt < 3; attempt++) {
+  await fetch('https://example.com/health');
+}`;
+      expect(analyzeOpsPerformance({ content: retryLoop, filePath: 'src/tracker.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      // 6. Secrets: i18n keys & schema type enums & test certs
+      const i18nAndConstants = `
+export const messages = { password: 'label.password', newPassword: 'label.new-password' };
+const FieldTypePassword = "password";
+const MFAMethodPassword = "password";
+`;
+      expect(analyzeSecrets({ content: i18nAndConstants, filePath: 'src/messages.ts', language: 'typescript', rules: [] })).toHaveLength(0);
+
+      const testPem = [
+        '-----BEGIN PRIVATE KEY-----',
+        'MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCtestfixturekey12345',
+        '-----END PRIVATE KEY-----',
+      ].join('\n');
+      expect(analyzeSecrets({ content: testPem, filePath: 'integration/tls/privkey.pem', language: 'config', rules: [] })).toHaveLength(0);
+
+      // 7. PHP Redis eval(), Java ObjectInputFilter readObject(), ./tmp/ and tempnam()+chmod()
+      const phpRedis = `<?php
+class RedisConn {
+  public function release($key, $id) {
+    return $this->redis->eval($this->script(), 1, $key, $id);
+  }
+}`;
+      expect(analyzeInjection({ content: phpRedis, filePath: 'src/RedisConn.php', language: 'php', rules: [] })).toHaveLength(0);
+
+      const javaFiltered = `
+import java.io.*;
+class CacheLoader {
+  Object load(ObjectInputStream ois) throws Exception {
+    ois.setObjectInputFilter(info -> ObjectInputFilter.Status.ALLOWED);
+    return ois.readObject();
+  }
+}`;
+      expect(analyzeInjection({ content: javaFiltered, filePath: 'src/CacheLoader.java', language: 'java', rules: [] })).toHaveLength(0);
+
+      const tempSafe = `<?php
+$tmp = tempnam(dirname($path), basename($path));
+@chmod($tmp, 0644);
+`;
+      expect(analyzeFileOps({ content: tempSafe, filePath: 'src/Filesystem.php', language: 'php', rules: [] })).toHaveLength(0);
+      expect(analyzeFileOps({ content: `const dist = "./tmp/dist.tar.gz";`, filePath: 'extra/release.mjs', language: 'javascript', rules: [] })).toHaveLength(0);
+    });
+
+    it('should detect newly added Missed-Issue patterns while keeping their safe equivalents clean', () => {
+      // 1. Node.js vm.runInContext RCE (Juice Shop b2bOrder.ts)
+      const vulnVm = `
+export function b2b(req, res) {
+  const orderLinesData = req.body.orderLinesData;
+  vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 });
+}`;
+      expect(analyzeInjection({ content: vulnVm, filePath: 'routes/b2bOrder.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-INJ-003')).toBe(true);
+
+      // 2. MongoDB NoSQL Injection (Juice Shop updateProductReviews.ts)
+      const vulnNoSql = `
+db.reviewsCollection.update({ _id: req.body.id }, { $set: { message: req.body.message } });
+`;
+      expect(analyzeInjection({ content: vulnNoSql, filePath: 'routes/updateReviews.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-INJ-007')).toBe(true);
+      const safeNoSql = `
+db.reviewsCollection.update({ _id: String(req.body.id) }, { $set: { message: String(req.body.message) } });
+`;
+      expect(analyzeInjection({ content: safeNoSql, filePath: 'routes/updateReviewsSafe.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-INJ-007')).toBe(false);
+
+      // 3. Open Redirect (PHP header & Express local alias)
+      const phpRedir = `<?php header("location: " . $_GET['redirect']); ?>`;
+      expect(analyzeAPISec({ content: phpRedir, filePath: 'redirect.php', language: 'php', rules: [] }).some(f => f.ruleId === 'SEC-API-003')).toBe(true);
+
+      const expressRedirVuln = `
+export function go(req, res) {
+  const toUrl = req.query.to;
+  res.redirect(toUrl);
+}`;
+      expect(analyzeAPISec({ content: expressRedirVuln, filePath: 'routes/redirect.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-API-003')).toBe(true);
+      const expressRedirSafe = `
+export function go(req, res) {
+  const toUrl = req.query.to;
+  if (toUrl.startsWith('/')) {
+    res.redirect(toUrl);
+  }
+}`;
+      expect(analyzeAPISec({ content: expressRedirSafe, filePath: 'routes/redirectSafe.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-API-003')).toBe(false);
+
+      // 4. PHP LFI without parens, Express res.sendFile(path.resolve), Go Path Traversal
+      const phpLfi = `<?php
+$file = $_GET['page'];
+include $file;
+?>`;
+      expect(analyzeFileOps({ content: phpLfi, filePath: 'vulnerabilities/fi/low.php', language: 'php', rules: [] }).some(f => f.ruleId === 'SEC-FILE-001')).toBe(true);
+      const phpLfiSafe = `<?php
+$file = basename($_GET['page']);
+include $file;
+?>`;
+      expect(analyzeFileOps({ content: phpLfiSafe, filePath: 'vulnerabilities/fi/safe.php', language: 'php', rules: [] }).some(f => f.ruleId === 'SEC-FILE-001')).toBe(false);
+
+      const sendFileVuln = `
+export function servePublic(req, res) {
+  const file = req.params.file;
+  res.sendFile(path.resolve('ftp/', file));
+}`;
+      expect(analyzeFileOps({ content: sendFileVuln, filePath: 'routes/fileServer.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-FILE-001')).toBe(true);
+      const sendFileSafe = `
+export function servePublic(req, res) {
+  const safePath = path.resolve('ftp/', req.params.file);
+  if (safePath.startsWith(BASE_DIR)) res.sendFile(safePath);
+}`;
+      expect(analyzeFileOps({ content: sendFileSafe, filePath: 'routes/fileServerSafe.ts', language: 'typescript', rules: [] }).some(f => f.ruleId === 'SEC-FILE-001')).toBe(false);
+
+      const goPathVuln = `package main
+import ("net/http"; "os")
+func read(payload string) { os.ReadFile(payload) }`;
+      expect(analyzeFileOps({ content: goPathVuln, filePath: 'internal/pathtraversal.go', language: 'go', rules: [] }).some(f => f.ruleId === 'SEC-FILE-001')).toBe(true);
+
+      // 5. PHP reflected XSS concatenated into $html
+      const phpXssVuln = `<?php $html .= '<pre>Hello ' . $_GET['name'] . '</pre>'; ?>`;
+      expect(analyzeXSS({ content: phpXssVuln, filePath: 'xss.php', language: 'php', rules: [] }).some(f => f.ruleId === 'SEC-XSS-001')).toBe(true);
+      const phpXssSafe = `<?php $html .= '<pre>Hello ' . htmlspecialchars($_GET['name']) . '</pre>'; ?>`;
+      expect(analyzeXSS({ content: phpXssSafe, filePath: 'xssSafe.php', language: 'php', rules: [] })).toHaveLength(0);
     });
   });
 });

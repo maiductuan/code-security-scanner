@@ -1,15 +1,23 @@
 import type { TaintFlowStep, SourceLocation } from '../types/finding.js';
 import type { TaintSource, TaintSink, Sanitizer } from '../types/scanner.js';
 import { getLanguageConfig } from '../languages/registry.js';
-import type { Tree, Node } from 'web-tree-sitter';
+import type { Tree } from 'web-tree-sitter';
+import {
+  buildFileCodeModel,
+  getScopeAtLine,
+  type CallSite,
+  type FileCodeModel,
+  type FunctionScope,
+} from './code-model.js';
+import type { ProjectSymbolGraph } from './project-graph.js';
+import { isSafeSqlInterpolation } from '../scanners/base-scanner.js';
 
 /**
- * Taint Tracker - Intra-file & Inter-procedural Data Flow Analysis
+ * Taint Tracker v2 - Function-Scoped, Sink-Argument-Aware & Cross-File Data Flow Engine
  *
- * Tracks tainted (untrusted) data from sources through variable assignments
- * and intra-file helper functions (passthroughs & sink wrappers) to sinks.
- * Combines AST traversal (when tree-sitter is available) with multi-language
- * regex/inter-procedural analysis.
+ * Tracks tainted data per function scope through assignments, destructuring,
+ * intra-file helper wrappers, and cross-file imported/included modules while verifying
+ * exact sink argument positions and sanitization guards to minimize false positives.
  */
 
 export interface TaintResult {
@@ -17,6 +25,12 @@ export interface TaintResult {
   sourceType: string;
   sinkType: string;
   flow: TaintFlowStep[];
+}
+
+export interface TaintAnalysisOptions {
+  codeModel?: FileCodeModel;
+  projectGraph?: ProjectSymbolGraph | null;
+  includeEnvSources?: boolean;
 }
 
 interface TaintedValue {
@@ -42,154 +56,116 @@ interface HelperFunctionSummary {
   }>;
 }
 
-/**
- * Analyze a file for taint flow issues (including intra-file inter-procedural flows)
- */
-export function analyzeTaintFlow(
-  content: string,
-  filePath: string,
-  language: string,
-  tree?: Tree | null
-): TaintResult[] {
-  const langConfig = getLanguageConfig(language);
-  if (!langConfig) return [];
+const FRONTEND_PATH_RE =
+  /(?:^|[\\/])(?:public|frontend|client|admin_views|extension|src[\\/](?:components|pages|views|hooks|store|assets))[\\/]/i;
+const LOCAL_SCRIPT_PATH_RE = /(?:^|[\\/])(?:scripts?|tools?|bin|dev)[\\/]/i;
+const NOSQL_METHODS = new Set([
+  'find',
+  'findOne',
+  'findOneAndUpdate',
+  'update',
+  'updateOne',
+  'updateMany',
+  'deleteOne',
+  'deleteMany',
+  'remove',
+]);
 
-  const combined: TaintResult[] = [];
-  const seenKeys = new Set<string>();
-
-  const addUnique = (items: TaintResult[]) => {
-    for (const item of items) {
-      const sinkLoc = item.flow[item.flow.length - 1]?.location;
-      const key = `${item.sinkType}:${sinkLoc?.startLine ?? 0}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        combined.push(item);
-      }
-    }
-  };
-
-  if (tree) {
-    addUnique(
-      analyzeTaintFlowAST(
-        tree,
-        content,
-        filePath,
-        langConfig.taintSources,
-        langConfig.taintSinks,
-        langConfig.sanitizers,
-      ),
-    );
-  }
-
-  addUnique(
-    analyzeTaintFlowRegex(
-      content,
-      filePath,
-      langConfig.taintSources,
-      langConfig.taintSinks,
-      langConfig.sanitizers,
-    ),
-  );
-
-  return combined;
+function containsVariable(expr: string, varName: string): boolean {
+  const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-zA-Z0-9_$])${escaped}(?![a-zA-Z0-9_$])`).test(expr);
 }
 
-// ─── AST-Based Tracker ───────────────────────────────────────────────────────
+function matchesSourceToken(expr: string, tok: string): boolean {
+  if (!tok) return false;
+  if (/^[a-zA-Z_]\w*$/.test(tok)) {
+    const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^a-zA-Z0-9_.])${escaped}(?![a-zA-Z0-9_])`).test(expr);
+  }
+  return expr.includes(tok);
+}
 
-function analyzeTaintFlowAST(
-  tree: Tree,
-  content: string,
-  filePath: string,
-  sources: TaintSource[],
-  sinks: TaintSink[],
-  sanitizers: Sanitizer[]
-): TaintResult[] {
-  const results: TaintResult[] = [];
-  const taintedVars = new Map<string, TaintedValue>();
+function getSanitizerMatches(text: string, sanitizers: Sanitizer[]): Set<string> {
+  const cleansed = new Set<string>();
+  for (const s of sanitizers) {
+    const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').trim();
+    if (sName.length > 0 && text.includes(sName)) {
+      for (const c of s.cleanses) cleansed.add(c);
+    }
+  }
+  return cleansed;
+}
 
-  const getLocation = (node: Node): SourceLocation => ({
+function makeLocation(filePath: string, line: number, snippet: string, column = 1): SourceLocation {
+  return {
     file: filePath,
-    startLine: node.startPosition.row + 1,
-    startColumn: node.startPosition.column,
-    endLine: node.endPosition.row + 1,
-    endColumn: node.endPosition.column,
-    snippet: node.text.split('\n')[0],
-  });
+    startLine: line,
+    startColumn: column,
+    endLine: line,
+    endColumn: Math.max(column, snippet.length),
+    snippet,
+  };
+}
 
-  function traverse(node: Node) {
-    // 1. Variable Declarations (var/let/const x = y)
-    if (node.type === 'variable_declarator') {
-      const idNode = node.childForFieldName('name') || node.children.find(n => n.type === 'identifier');
-      const valueNode = node.childForFieldName('value');
-      if (idNode && valueNode) {
-        checkAssignment(idNode, valueNode);
+function getScopeText(lines: string[], model: FileCodeModel, scopeId: number): string {
+  if (scopeId === 0) return lines.join('\n');
+  const scope = model.scopes.find((s) => s.id === scopeId);
+  if (!scope) return lines.join('\n');
+  return lines.slice(Math.max(0, scope.startLine - 1), Math.min(lines.length, scope.endLine)).join('\n');
+}
+
+function extractIntraFileHelpers(
+  model: FileCodeModel,
+  lines: string[],
+  sinks: TaintSink[],
+  sanitizers: Sanitizer[],
+): Map<string, HelperFunctionSummary> {
+  const summaries = new Map<string, HelperFunctionSummary>();
+
+  for (const scope of model.scopes) {
+    if (scope.name.startsWith('<') || scope.params.length === 0) continue;
+    const endLine = Math.min(lines.length, scope.endLine);
+    const passthroughParamIndices = new Set<number>();
+    const sinkHits: HelperFunctionSummary['sinkHits'] = [];
+
+    for (let pIdx = 0; pIdx < scope.params.length; pIdx++) {
+      const paramName = scope.params[pIdx];
+      const derivedVars = new Set<string>([paramName]);
+
+      for (const assign of model.assignments) {
+        if (assign.scopeId !== scope.id) continue;
+        if (getSanitizerMatches(assign.rhsText, sanitizers).size > 0) continue;
+        if (Array.from(derivedVars).some((v) => containsVariable(assign.rhsText, v))) {
+          for (const t of assign.targets) derivedVars.add(t);
+        }
       }
-    }
 
-    // 2. Assignments (x = y) and Go short declarations (x := y)
-    if (node.type === 'assignment_expression' || node.type === 'assignment' || node.type === 'short_var_declaration') {
-      const leftNode = node.childForFieldName('left');
-      const rightNode = node.childForFieldName('right');
-      if (leftNode && rightNode) {
-        checkAssignment(leftNode, rightNode);
+      for (let ln = scope.startLine + 1; ln <= endLine; ln++) {
+        const bodyLine = lines[ln - 1].trim();
+        if (!bodyLine || bodyLine.startsWith('//') || bodyLine.startsWith('#')) continue;
+        if (getSanitizerMatches(bodyLine, sanitizers).size > 0) continue;
+
+        const hasDerived = Array.from(derivedVars).some((v) => containsVariable(bodyLine, v));
+        if (!hasDerived) continue;
+
+        if (/^return\b/.test(bodyLine) || (ln === endLine && containsVariable(bodyLine, paramName))) {
+          passthroughParamIndices.add(pIdx);
+        }
       }
-    }
 
-    // 3. Sinks (eval, db.query, etc.)
-    if (node.type === 'call_expression' || node.type === 'call') {
-      const funcNode = node.childForFieldName('function');
-      const argsNode = node.childForFieldName('arguments');
-
-      if (funcNode && argsNode) {
-        const funcName = funcNode.text;
-        const matchedSink = sinks.find(s => {
-          const sName = s.pattern.replace(/\$TAINTED|\(|\)/g, '').replace(/[^a-zA-Z0-9_.]/g, '');
-          if (sName === 'exec') {
-            return funcName === 'exec' || /(?:child_process|cp|shell|proc)\s*\.\s*exec$/i.test(funcName);
-          }
-          if (sName === 'eval') {
-            return funcName === 'eval' || /^(?:window|globalThis|global)\s*\.\s*eval$/.test(funcName);
-          }
-          return funcName === sName || funcName.endsWith(`.${sName}`);
-        });
-
-        if (matchedSink) {
-          // For format_string sinks (printf, format!), if the first argument is a string literal, it is safe
-          const realArgs: Node[] = [];
-          for (let i = 0; i < argsNode.childCount; i++) {
-            const c = argsNode.child(i);
-            if (c && c.type !== '(' && c.type !== ')' && c.type !== ',') {
-              realArgs.push(c);
-            }
-          }
-          if (matchedSink.type === 'format_string' && realArgs.length > 0) {
-            const firstArgText = realArgs[0].text.trim();
-            if (/^["'`]/.test(firstArgText) || realArgs[0].type.includes('string')) {
-              return;
-            }
-          }
-          // For prepareStatement, only flag if SQL query argument is built dynamically (e.g. contains +)
-          if (matchedSink.pattern.includes('prepareStatement') && realArgs.length > 0) {
-            if (!realArgs[0].text.includes('+')) {
-              return;
-            }
-          }
-
-          for (const arg of realArgs) {
-            const taintedArg = findTaintedVarInExpression(arg, taintedVars);
-            if (taintedArg && !taintedArg.sanitized.has(matchedSink.type)) {
-              results.push({
-                hasTaintedSink: true,
-                sourceType: taintedArg.sourceType,
-                sinkType: matchedSink.type,
-                flow: [
-                  ...taintedArg.propagationPath,
-                  {
-                    location: getLocation(node),
-                    label: `Sink: ${matchedSink.description} (${matchedSink.type})`,
-                    kind: 'sink',
-                  },
-                ],
+      for (const call of model.callSites) {
+        if (call.scopeId !== scope.id) continue;
+        if (getSanitizerMatches(call.fullText, sanitizers).size > 0) continue;
+        for (const sink of sinks) {
+          if (matchCallSiteToSink(call, sink) >= 0) {
+            const argIdx = matchCallSiteToSink(call, sink);
+            const arg = call.args[argIdx];
+            if (arg && !arg.isLiteral && Array.from(derivedVars).some((v) => containsVariable(arg.text, v))) {
+              sinkHits.push({
+                paramIndex: pIdx,
+                sink,
+                sinkLine: call.startLine,
+                sinkSnippet: lines[call.startLine - 1]?.trim() || call.fullText.split('\n')[0],
               });
             }
           }
@@ -197,194 +173,11 @@ function analyzeTaintFlowAST(
       }
     }
 
-    for (let i = 0; i < node.childCount; i++) {
-      traverse(node.child(i)!);
-    }
-  }
-
-  function checkAssignment(leftNode: Node, rightNode: Node) {
-    const varName = leftNode.text.trim();
-    const rightText = rightNode.text;
-
-    const matchedSource = sources.find(s => {
-      const sName = s.pattern.replace(/\$TAINTED|\(|\)/g, '').replace(/[^a-zA-Z0-9_.$]/g, '');
-      return sName.length > 0 && rightText.includes(sName);
-    });
-
-    if (matchedSource) {
-      const initialSanitized = new Set<string>();
-      for (const s of sanitizers) {
-        const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').replace(/[^a-zA-Z0-9_.]/g, '');
-        if (sName.length > 0 && rightText.includes(sName)) {
-          for (const c of s.cleanses) initialSanitized.add(c);
-        }
-      }
-      taintedVars.set(varName, {
-        id: `taint_${varName}`,
-        sourceType: matchedSource.type,
-        originLocation: getLocation(rightNode),
-        currentVariable: varName,
-        sanitized: initialSanitized,
-        propagationPath: [
-          {
-            location: getLocation(rightNode),
-            label: `Source: ${matchedSource.description}`,
-            kind: 'source',
-          },
-        ],
-      });
-      return;
-    }
-
-    const taintedSource = findTaintedVarInExpression(rightNode, taintedVars);
-    if (taintedSource) {
-      const isSanitized = sanitizers.some(s => {
-        const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').replace(/[^a-zA-Z0-9_.]/g, '');
-        return sName.length > 0 && rightText.includes(sName);
-      });
-
-      if (!isSanitized) {
-        taintedVars.set(varName, {
-          ...taintedSource,
-          currentVariable: varName,
-          propagationPath: [
-            ...taintedSource.propagationPath,
-            {
-              location: getLocation(leftNode),
-              label: `Propagated to ${varName}`,
-              kind: 'propagator',
-            },
-          ],
-        });
-      }
-    }
-  }
-
-  function findTaintedVarInExpression(node: Node, map: Map<string, TaintedValue>): TaintedValue | null {
-    if (node.type === 'identifier' && map.has(node.text)) {
-      return map.get(node.text)!;
-    }
-    let found: TaintedValue | null = null;
-    function walk(n: Node) {
-      if (found) return;
-      if (n.type === 'identifier' && map.has(n.text)) {
-        found = map.get(n.text)!;
-        return;
-      }
-      for (let i = 0; i < n.childCount; i++) walk(n.child(i)!);
-    }
-    walk(node);
-    return found;
-  }
-
-  traverse(tree.rootNode);
-  return results;
-}
-
-// ─── Multi-Language & Inter-Procedural Tracker ───────────────────────────────
-
-function extractHelperFunctions(
-  lines: string[],
-  sinks: TaintSink[],
-  sanitizers: Sanitizer[],
-): Map<string, HelperFunctionSummary> {
-  const summaries = new Map<string, HelperFunctionSummary>();
-  const funcHeaderRegex =
-    /^(?:export\s+)?(?:async\s+)?(?:function\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|func\s+(?:\([^)]+\)\s*)?([a-zA-Z_]\w*)\s*\(([^)]*)\)|def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:public|private|protected|static|\s)*function\s+([a-zA-Z_]\w*)\s*\(([^)]*)\))/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const m = trimmed.match(funcHeaderRegex);
-    if (!m) continue;
-
-    const funcName = m[1] || m[3] || m[5] || m[7];
-    const rawParams = m[2] ?? m[4] ?? m[6] ?? m[8] ?? '';
-    if (!funcName) continue;
-
-    const params = rawParams
-      .split(',')
-      .map(p => p.trim())
-      .filter(Boolean)
-      .map(p => {
-        // Handle Go `in string`, TS `in: string`, PHP `$in`, Python `in=default`, JS `...args`
-        const clean = p.replace(/^\.\.\./, '').split(/\s*[:=]\s*/)[0].trim();
-        const parts = clean.split(/\s+/);
-        // In Go (`in string`), parameter name is first; in Java/C (`String in`), parameter name is last
-        if (parts.length >= 2) {
-          const first = parts[0];
-          const last = parts[parts.length - 1];
-          if (/^(?:string|int|bool|float\d*|byte|rune|error|interface\{\}|any)$/i.test(last) || last.startsWith('[]') || last.startsWith('*')) {
-            return first;
-          }
-          return last;
-        }
-        return parts[0];
-      })
-      .filter(p => p && p !== '_' && p !== 'self' && p !== 'this');
-
-    if (params.length === 0) continue;
-
-    const endLine = Math.min(lines.length, i + 45);
-    const passthroughParamIndices = new Set<number>();
-    const sinkHits: HelperFunctionSummary['sinkHits'] = [];
-
-    for (let pIdx = 0; pIdx < params.length; pIdx++) {
-      const paramName = params[pIdx];
-      const escapedParam = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const paramRegex = new RegExp(`(?:^|[^a-zA-Z0-9_])${escapedParam}(?![a-zA-Z0-9_])`);
-
-      // Track local aliases derived from param inside helper function
-      const derivedVars = new Set<string>([paramName]);
-
-      for (let j = i + 1; j < endLine; j++) {
-        const bodyLine = lines[j].trim();
-        if (!bodyLine || bodyLine.startsWith('//') || bodyLine.startsWith('#')) continue;
-        // Stop if another top-level function begins
-        if (j > i + 1 && funcHeaderRegex.test(bodyLine)) break;
-
-        const hasDerived = Array.from(derivedVars).some(v => {
-          const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`(?:^|[^a-zA-Z0-9_])${esc}(?![a-zA-Z0-9_])`).test(bodyLine);
-        });
-
-        if (!hasDerived) continue;
-
-        const isSanitized = sanitizers.some(s => {
-          const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').trim();
-          return sName.length > 0 && bodyLine.includes(sName);
-        });
-        if (isSanitized) continue;
-
-        // Check if assigned to a local variable inside helper
-        const localAssign = bodyLine.match(/^(?:(?:const|let|var|final|auto)\s+)?(\$?[a-zA-Z_]\w*)\s*:?=\s*(.+)$/);
-        if (localAssign) {
-          derivedVars.add(localAssign[1]);
-        }
-
-        // Check if returned by helper
-        if (/^return\b/.test(bodyLine) || (paramRegex.test(bodyLine) && j === endLine - 1)) {
-          passthroughParamIndices.add(pIdx);
-        }
-
-        // Check if passed to a sink inside helper
-        for (const sink of sinks) {
-          if (matchesSinkOnLine(bodyLine, sink)) {
-            sinkHits.push({
-              paramIndex: pIdx,
-              sink,
-              sinkLine: j + 1,
-              sinkSnippet: bodyLine,
-            });
-          }
-        }
-      }
-    }
-
     if (passthroughParamIndices.size > 0 || sinkHits.length > 0) {
-      summaries.set(funcName, {
-        name: funcName,
-        params,
-        startLine: i + 1,
+      summaries.set(scope.name, {
+        name: scope.name,
+        params: scope.params,
+        startLine: scope.startLine,
         endLine,
         passthroughParamIndices,
         sinkHits,
@@ -395,249 +188,515 @@ function extractHelperFunctions(
   return summaries;
 }
 
-function matchesSinkOnLine(line: string, sink: TaintSink): boolean {
+/**
+ * Determine if `call` matches `sink` and return the argument index to inspect (-1 if no match).
+ */
+function matchCallSiteToSink(call: CallSite, sink: TaintSink): number {
   const sinkCall = sink.pattern.replace(/\(\$TAINTED\)|\$TAINTED|\$BUF,\s*/g, '').trim();
-  if (!sinkCall) return false;
+  if (!sinkCall) return -1;
+
   if (sinkCall === 'exec' || sinkCall.startsWith('exec(')) {
-    if (/\.\s*exec\s*\(/.test(line) && !/(?:child_process|cp|shell|proc)\s*\.\s*exec\s*\(/i.test(line)) {
-      return false;
+    if (call.methodName !== 'exec') return -1;
+    if (call.receiver && !/^(?:child_process|cp|shell|proc)$/i.test(call.receiver)) {
+      return -1;
     }
-    return /\bexec\s*\(/.test(line);
+    return 0;
   }
+
   if (sinkCall === 'eval' || sinkCall.startsWith('eval(')) {
-    if (/\.\s*eval\s*\(/.test(line) && !/(?:window|globalThis|global)\s*\.\s*eval\s*\(/i.test(line)) {
-      return false;
+    if (call.methodName !== 'eval') return -1;
+    if (call.receiver && !/^(?:window|globalThis|global)$/i.test(call.receiver)) {
+      return -1;
     }
-    return /\beval\s*\(/.test(line);
+    return 0;
   }
-  // Format string sinks (printf, format!) are safe when the format string (1st arg) is a string literal
+
   if (sink.type === 'format_string') {
     const base = sinkCall.replace(/\($/, '').trim();
-    const esc = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const callRegex = new RegExp(`(?:^|[^a-zA-Z0-9_])${esc}\\s*\\(\\s*(?![\`"'])`);
-    return callRegex.test(line);
+    if (call.callee !== base && call.methodName !== base) return -1;
+    if (call.args.length === 0 || call.args[0].isLiteral) return -1;
+    return 0;
   }
-  // Java prepareStatement is safe unless SQL string concatenation (+) is used
+
   if (sinkCall.includes('prepareStatement')) {
-    return /\.prepareStatement\s*\([^)]*\+/.test(line);
+    if (call.methodName !== 'prepareStatement') return -1;
+    if (call.args.length === 0 || !call.args[0].text.includes('+')) return -1;
+    return 0;
   }
+
+  if (sink.type === 'open_redirect' && call.callee === 'http.Redirect') {
+    return 2;
+  }
+
   const baseName = sinkCall.replace(/\($/, '').replace(/^\./, '').trim();
-  const escapedBase = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (sink.pattern.includes('(')) {
-    return new RegExp(`(?:^|[^a-zA-Z0-9_])${escapedBase}\\s*\\(`).test(line);
+  if (!baseName) return -1;
+
+  if (baseName.includes('.')) {
+    if (call.callee === baseName || call.callee.endsWith(`.${baseName}`)) {
+      return 0;
+    }
+    return -1;
   }
-  return new RegExp(`(?:^|[^a-zA-Z0-9_])${escapedBase}(?![a-zA-Z0-9_])`).test(line);
+
+  if (call.callee === baseName || call.methodName === baseName) {
+    return 0;
+  }
+
+  return -1;
 }
 
-function containsVariable(line: string, varName: string): boolean {
-  const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`).test(line);
-}
-
-function analyzeTaintFlowRegex(
+/**
+ * Analyze a file for function-scoped and cross-file taint flows.
+ */
+export function analyzeTaintFlow(
   content: string,
   filePath: string,
-  sources: TaintSource[],
-  sinks: TaintSink[],
-  sanitizers: Sanitizer[]
+  language: string,
+  tree?: Tree | null,
+  options?: TaintAnalysisOptions,
 ): TaintResult[] {
-  const results: TaintResult[] = [];
+  const langConfig = getLanguageConfig(language);
+  if (!langConfig || content.length < 10) return [];
+
+  const model = options?.codeModel ?? buildFileCodeModel(content, filePath, language, tree ?? null);
   const lines = content.split('\n');
-  const helperSummaries = extractHelperFunctions(lines, sinks, sanitizers);
-  const taintedMap = findTaintSourcesRegex(lines, sources, sanitizers, filePath);
+  const includeEnv = Boolean(options?.includeEnvSources);
 
-  // Two passes of intra-file & inter-procedural taint propagation
-  for (let pass = 0; pass < 2; pass++) {
-    propagateTaintRegex(lines, taintedMap, helperSummaries, sanitizers, filePath);
-  }
+  // Filter sources according to configuration & context
+  const activeSources = langConfig.taintSources.filter((s) => {
+    if (!includeEnv && s.type === 'environment') return false;
+    if (
+      !includeEnv &&
+      (s.pattern === 'document.location' ||
+        s.pattern === 'window.location' ||
+        s.pattern === 'localStorage.getItem' ||
+        s.pattern === 'document.getElementById') &&
+      !FRONTEND_PATH_RE.test(filePath)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
-  // Check direct and inter-procedural sink hits
-  for (const tainted of taintedMap.values()) {
-    const sinkHits = findTaintSinksRegex(lines, tainted, sinks, sanitizers, helperSummaries, filePath);
-    results.push(...sinkHits);
-  }
-  return results;
-}
+  // scopeId -> (varName -> TaintedValue)
+  const scopeMaps = new Map<number, Map<string, TaintedValue>>();
+  const getScopeMap = (scopeId: number): Map<string, TaintedValue> => {
+    let m = scopeMaps.get(scopeId);
+    if (!m) {
+      m = new Map();
+      scopeMaps.set(scopeId, m);
+    }
+    return m;
+  };
 
-function findTaintSourcesRegex(
-  lines: string[],
-  sources: TaintSource[],
-  sanitizers: Sanitizer[],
-  filePath: string
-): Map<string, TaintedValue> {
-  const taintedMap = new Map<string, TaintedValue>();
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line.startsWith('//') || line.startsWith('#')) continue;
-
-    for (const source of sources) {
-      const token = source.pattern.replace('$TAINTED', '').replace('()', '');
-      if (token && line.includes(token)) {
-        const loc: SourceLocation = {
-          file: filePath,
-          startLine: i + 1,
-          startColumn: 0,
-          endLine: i + 1,
-          endColumn: line.length,
-          snippet: line,
-        };
-        const initialSanitized = new Set<string>();
-        for (const s of sanitizers) {
-          const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').trim();
-          if (sName.length > 0 && line.includes(sName)) {
-            for (const c of s.cleanses) initialSanitized.add(c);
-          }
-        }
-
-        // Handle parameter annotations like `@RequestParam String username_login, @RequestParam String password_login`
-        if (token.startsWith('@')) {
-          const escapedToken = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const paramMatches = line.matchAll(
-            new RegExp(`${escapedToken}(?:\\s*\\([^)]*\\))?\\s+(?:final\\s+)?(?:[\\w<>\\[\\],.?]+\\s+)+([a-zA-Z_]\\w*)`, 'g'),
-          );
-          let matchedAnnotation = false;
-          for (const pm of paramMatches) {
-            const pVar = pm[1];
-            matchedAnnotation = true;
-            taintedMap.set(pVar, {
-              id: `taint_${i}_${pVar}`,
-              sourceType: source.type,
-              originLocation: loc,
-              currentVariable: pVar,
-              propagationPath: [{ location: loc, label: `Source: ${source.description}`, kind: 'source' }],
-              sanitized: new Set(initialSanitized),
-            });
-          }
-          if (matchedAnnotation) continue;
-        }
-
-        const assignMatch = line.match(/^(?:(?:const|let|var|final|auto|my|local|\w+)\s+)?(\$?[a-zA-Z_]\w*)\s*:?=\s*.*$/);
-        const varName = assignMatch ? assignMatch[1] : `__tainted_${i}`;
-        taintedMap.set(varName, {
-          id: `taint_${i}_${varName}`,
-          sourceType: source.type,
-          originLocation: loc,
-          currentVariable: varName,
-          propagationPath: [{ location: loc, label: `Source: ${source.description}`, kind: 'source' }],
-          sanitized: initialSanitized,
+  // Seed 1: PHP cross-file tainted superglobals from included files
+  if (language === 'php' && options?.projectGraph) {
+    const phpImported = options.projectGraph.getPhpCrossFileTaintedVars(filePath);
+    const rootMap = getScopeMap(0);
+    for (const entry of phpImported) {
+      if (!rootMap.has(entry.varName)) {
+        const srcLoc = makeLocation(entry.sourceFile, entry.sourceLine, entry.sourceSnippet);
+        rootMap.set(entry.varName, {
+          id: `taint_php_${entry.varName}`,
+          sourceType: 'user_input',
+          originLocation: srcLoc,
+          currentVariable: entry.varName,
+          propagationPath: [
+            {
+              location: srcLoc,
+              label: `Cross-file PHP source (${entry.varName}) from included file`,
+              kind: 'source',
+            },
+          ],
+          sanitized: new Set(),
         });
       }
     }
   }
-  return taintedMap;
-}
 
-function propagateTaintRegex(
-  lines: string[],
-  taintedMap: Map<string, TaintedValue>,
-  helperSummaries: Map<string, HelperFunctionSummary>,
-  sanitizers: Sanitizer[],
-  filePath: string
-): void {
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line.startsWith('//') || line.startsWith('#')) continue;
-
-    const assignMatch = line.match(/^(?:(?:const|let|var|final|auto|my|local|\w+)\s+)?(\$?[a-zA-Z_]\w*)\s*:?=\s*(.+)$/);
-    if (!assignMatch) continue;
-
-    const newVar = assignMatch[1];
-    const rhs = assignMatch[2];
-    if (taintedMap.has(newVar)) continue;
-
-    for (const tainted of Array.from(taintedMap.values())) {
-      if (!containsVariable(rhs, tainted.currentVariable)) continue;
-
-      const isSanitized = sanitizers.some(s => {
-        const sName = s.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').trim();
-        return sName.length > 0 && rhs.includes(sName);
+  // Seed 2: Destructured request params in route handlers (`({ params, query, body }: Request)`)
+  for (const scope of model.scopes) {
+    if (scope.destructuredReqParams.length === 0) continue;
+    const sMap = getScopeMap(scope.id);
+    const snippet = lines[scope.startLine - 1]?.trim() || '';
+    const loc = makeLocation(filePath, scope.startLine, snippet);
+    for (const pName of scope.destructuredReqParams) {
+      sMap.set(pName, {
+        id: `taint_scope_${scope.id}_${pName}`,
+        sourceType: 'user_input',
+        originLocation: loc,
+        currentVariable: pName,
+        propagationPath: [{ location: loc, label: `Source: Destructured route parameter (${pName})`, kind: 'source' }],
+        sanitized: new Set(),
       });
-      if (isSanitized) continue;
+    }
+  }
 
-      // Check if propagated via an inter-procedural helper function call
+  // Seed 3: Annotated handler parameters (Java @RequestParam / @RequestBody / @PathVariable)
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) continue;
+    for (const source of activeSources) {
+      const token = source.pattern.replace('$TAINTED', '').replace('()', '');
+      if (!token.startsWith('@') || !trimmed.includes(token)) continue;
+      const scopeId = getScopeAtLine(model, i + 1);
+      const sMap = getScopeMap(scopeId);
+      const loc = makeLocation(filePath, i + 1, trimmed);
+      const escapedToken = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const paramMatches = trimmed.matchAll(
+        new RegExp(`${escapedToken}(?:\\s*\\([^)]*\\))?\\s+(?:final\\s+)?(?:[\\w<>.?\\[\\]]+\\s+)+([a-zA-Z_]\\w*)`, 'g'),
+      );
+      for (const pm of paramMatches) {
+        const pVar = pm[1];
+        sMap.set(pVar, {
+          id: `taint_annot_${i}_${pVar}`,
+          sourceType: source.type,
+          originLocation: loc,
+          currentVariable: pVar,
+          propagationPath: [{ location: loc, label: `Source: ${source.description}`, kind: 'source' }],
+          sanitized: getSanitizerMatches(trimmed, langConfig.sanitizers),
+        });
+      }
+    }
+  }
+
+  // Seed 4: Direct assignment sources (and direct source calls on lines)
+  for (const assign of model.assignments) {
+    const matchedSource = activeSources.find((s) => {
+      const tok = s.pattern.replace('$TAINTED', '').replace('()', '');
+      return matchesSourceToken(assign.rhsText, tok);
+    });
+    if (!matchedSource) continue;
+
+    const cleansed = getSanitizerMatches(assign.rhsText, langConfig.sanitizers);
+    const sMap = getScopeMap(assign.scopeId);
+    const snippet = lines[assign.startLine - 1]?.trim() || assign.rhsText;
+    const loc = makeLocation(filePath, assign.startLine, snippet);
+
+    for (const target of assign.targets) {
+      sMap.set(target, {
+        id: `taint_${assign.startLine}_${target}`,
+        sourceType: matchedSource.type,
+        originLocation: loc,
+        currentVariable: target,
+        propagationPath: [{ location: loc, label: `Source: ${matchedSource.description}`, kind: 'source' }],
+        sanitized: new Set(cleansed),
+      });
+    }
+  }
+
+  // Seed 5: Inline direct source identifiers (when used directly inside sinks, e.g. `req.body`, `$_GET['id']`, etc.)
+  // Helper: check if an argument/expression directly contains an active source token or any tainted variable in scope
+  const findTaintedInExpr = (expr: string, scopeId: number): TaintedValue | null => {
+    const sMap = scopeMaps.get(scopeId);
+    if (sMap) {
+      for (const tainted of sMap.values()) {
+        if (containsVariable(expr, tainted.currentVariable)) {
+          return tainted;
+        }
+      }
+    }
+    if (scopeId !== 0) {
+      const rootMap = scopeMaps.get(0);
+      if (rootMap) {
+        for (const tainted of rootMap.values()) {
+          if (containsVariable(expr, tainted.currentVariable)) {
+            return tainted;
+          }
+        }
+      }
+    }
+    for (const source of activeSources) {
+      const tok = source.pattern.replace('$TAINTED', '').replace('()', '');
+      if (matchesSourceToken(expr, tok)) {
+        return {
+          id: `inline_${tok}`,
+          sourceType: source.type,
+          originLocation: makeLocation(filePath, 1, expr.slice(0, 120)),
+          currentVariable: tok,
+          propagationPath: [
+            {
+              location: makeLocation(filePath, 1, expr.slice(0, 120)),
+              label: `Source: ${source.description}`,
+              kind: 'source',
+            },
+          ],
+          sanitized: new Set(),
+        };
+      }
+    }
+    return null;
+  };
+
+  // Extract intra-file helper summaries
+  const helperSummaries = extractIntraFileHelpers(model, lines, langConfig.taintSinks, langConfig.sanitizers);
+
+  // Two passes of function-scoped propagation through assignments (direct, destructuring, intra-file & cross-file passthroughs)
+  for (let pass = 0; pass < 2; pass++) {
+    for (const assign of model.assignments) {
+      const sMap = getScopeMap(assign.scopeId);
+      if (assign.targets.every((t) => sMap.has(t))) continue;
+
+      const cleansed = getSanitizerMatches(assign.rhsText, langConfig.sanitizers);
+      const taintedSrc = findTaintedInExpr(assign.rhsText, assign.scopeId);
+      if (!taintedSrc) continue;
+
+      // Determine if RHS passed through a passthrough helper (intra-file or cross-file)
       let viaHelper: string | null = null;
       for (const [helperName, summary] of helperSummaries.entries()) {
-        if (summary.passthroughParamIndices.size > 0 && rhs.includes(`${helperName}(`)) {
+        if (summary.passthroughParamIndices.size > 0 && assign.rhsText.includes(`${helperName}(`)) {
           viaHelper = helperName;
           break;
         }
       }
+      if (!viaHelper && options?.projectGraph) {
+        const rhsCall = model.callSites.find(
+          (c) => c.startLine === assign.startLine && containsVariable(assign.rhsText, c.callee),
+        );
+        if (rhsCall) {
+          const ext = options.projectGraph.resolveImportedFunction(filePath, rhsCall.callee);
+          if (ext && ext.passthroughParamIndices.length > 0) {
+            viaHelper = rhsCall.callee;
+          }
+        }
+      }
 
-      const loc: SourceLocation = {
-        file: filePath,
-        startLine: i + 1,
-        startColumn: 0,
-        endLine: i + 1,
-        endColumn: line.length,
-        snippet: line,
-      };
+      const snippet = lines[assign.startLine - 1]?.trim() || assign.rhsText;
+      const loc = makeLocation(filePath, assign.startLine, snippet);
+      const mergedSanitized = new Set<string>([...taintedSrc.sanitized, ...cleansed]);
 
-      taintedMap.set(newVar, {
-        id: `taint_${i}_${newVar}`,
-        sourceType: tainted.sourceType,
-        originLocation: tainted.originLocation,
-        currentVariable: newVar,
-        propagationPath: [
-          ...tainted.propagationPath,
-          {
-            location: loc,
-            label: viaHelper
-              ? `Inter-procedural passthrough (${viaHelper}): ${tainted.currentVariable} → ${newVar}`
-              : `Propagated: ${tainted.currentVariable} → ${newVar}`,
-            kind: 'propagator',
-          },
-        ],
-        sanitized: new Set(tainted.sanitized),
-      });
-      break;
+      for (const target of assign.targets) {
+        if (sMap.has(target)) continue;
+        sMap.set(target, {
+          id: `taint_${assign.startLine}_${target}`,
+          sourceType: taintedSrc.sourceType,
+          originLocation: taintedSrc.originLocation,
+          currentVariable: target,
+          propagationPath: [
+            ...taintedSrc.propagationPath,
+            {
+              location: loc,
+              label: viaHelper
+                ? `Inter-procedural passthrough (${viaHelper}): ${taintedSrc.currentVariable} -> ${target}`
+                : `Propagated: ${taintedSrc.currentVariable} -> ${target}`,
+              kind: 'propagator',
+            },
+          ],
+          sanitized: mergedSanitized,
+        });
+      }
     }
   }
-}
 
-function findTaintSinksRegex(
-  lines: string[],
-  tainted: TaintedValue,
-  sinks: TaintSink[],
-  sanitizers: Sanitizer[],
-  helperSummaries: Map<string, HelperFunctionSummary>,
-  filePath: string
-): TaintResult[] {
   const results: TaintResult[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line.startsWith('//') || line.startsWith('#')) continue;
+  const seenKeys = new Set<string>();
+  const addResult = (res: TaintResult) => {
+    const sinkLoc = res.flow[res.flow.length - 1]?.location;
+    const key = `${res.sinkType}:${sinkLoc?.file ?? filePath}:${sinkLoc?.startLine ?? 0}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      results.push(res);
+    }
+  };
 
-    // Check sanitizers
-    for (const sanitizer of sanitizers) {
-      const sName = sanitizer.pattern.replace(/\$TAINTED|\$X|\(|\)/g, '').trim();
-      if (sName && line.includes(sName) && containsVariable(line, tainted.currentVariable)) {
-        for (const c of sanitizer.cleanses) {
-          tainted.sanitized.add(c);
+  const hasHttpInputInFile = /\b(?:req\b|request\b|app\.(?:get|post|put|delete|use)|router\.|http\.createServer|WebSocket|socket\.on|@Controller|@Get|@Post|flask|fastapi)\b/i.test(
+    content,
+  );
+  const isLocalScript = LOCAL_SCRIPT_PATH_RE.test(filePath) && !hasHttpInputInFile;
+
+  const isGuardedInScope = (sinkType: string, scopeId: number, call: CallSite): boolean => {
+    const scopeTxt = getScopeText(lines, model, scopeId);
+    const lineTxt = lines[call.startLine - 1] || call.fullText;
+
+    if (sinkType === 'command_injection' || sinkType === 'code_injection') {
+      if (isLocalScript) return true;
+      if (/\bescapeshellarg\s*\(|\bshlex\.quote\s*\(|\bR\.exec\s*\(/.test(lineTxt)) return true;
+    }
+
+    if (sinkType === 'ssrf') {
+      if (FRONTEND_PATH_RE.test(filePath)) return true;
+      if (/\b(?:startsWith|allowedHosts|whitelist|trusted|validateUrl)\b|\.hostname\s*===/.test(scopeTxt)) {
+        return true;
+      }
+      // Require literal `req`/`url`/`target`/`endpoint` taint path; ignore config helpers
+      if (/\b(?:getAxiosConfigWithProxy|this\.getConfig)\s*\(/.test(scopeTxt)) return true;
+    }
+
+    if (sinkType === 'open_redirect') {
+      if (call.methodName === 'header' && !/location\s*:/i.test(call.args[0]?.text || '')) {
+        return true;
+      }
+      if (/\.startsWith\s*\(\s*['"]\/['"]|\.origin\s*===/.test(scopeTxt)) return true;
+    }
+
+    if (sinkType === 'path_traversal' || sinkType === 'file_inclusion') {
+      if (/\b(?:basename|filepath\.Base|os\.path\.basename)\s*\(|\.startsWith\s*\(|\bstrings\.HasPrefix\s*\(/.test(scopeTxt)) {
+        return true;
+      }
+    }
+
+    if (sinkType === 'deserialization' && (language === 'java' || language === 'kotlin')) {
+      if (/\b(?:setObjectInputFilter|ObjectInputFilter|resolveClass)\b/.test(content)) return true;
+    }
+
+    if (sinkType === 'sql_injection') {
+      if (isSafeSqlInterpolation(content, filePath, call.startLine, lineTxt)) return true;
+      if (language === 'ruby' && call.methodName === 'where') {
+        const firstArg = call.args[0]?.text.trim() || '';
+        if (/^(?:\{\s*)?(?::[a-zA-Z_]\w*\s*=>|[a-zA-Z_]\w*\s*:(?!:))/.test(firstArg)) {
+          return true;
         }
       }
     }
 
-    if (!containsVariable(line, tainted.currentVariable)) continue;
+    return false;
+  };
 
-    // 1. Direct sink hits
-    for (const sink of sinks) {
-      if (tainted.sanitized.has(sink.type)) continue;
-      if (matchesSinkOnLine(line, sink)) {
-        results.push({
+  // Sink Pass 1: Direct CallSite matching with exact argument inspection
+  for (const call of model.callSites) {
+    const lineClears = getSanitizerMatches(call.fullText, langConfig.sanitizers);
+
+    // 1A. Registered language sinks
+    for (const sink of langConfig.taintSinks) {
+      const argIdx = matchCallSiteToSink(call, sink);
+      if (argIdx < 0 || argIdx >= call.args.length) continue;
+      const arg = call.args[argIdx];
+      if (arg.isLiteral && !arg.hasInterpolation) continue;
+      if (lineClears.has(sink.type)) continue;
+
+      const tainted = findTaintedInExpr(arg.text, call.scopeId);
+      if (!tainted || tainted.sanitized.has(sink.type)) continue;
+      if (isGuardedInScope(sink.type, call.scopeId, call)) continue;
+
+      const sinkLoc = makeLocation(filePath, call.startLine, lines[call.startLine - 1]?.trim() || call.fullText.split('\n')[0], call.startColumn);
+      addResult({
+        hasTaintedSink: true,
+        sourceType: tainted.sourceType,
+        sinkType: sink.type,
+        flow: [
+          ...tainted.propagationPath,
+          { location: sinkLoc, label: `Sink: ${sink.description}`, kind: 'sink' },
+        ],
+      });
+    }
+
+    // 1B. Multi-line MongoDB / NoSQL operator injection sink via CallSite
+    if (
+      (language === 'javascript' || language === 'typescript') &&
+      NOSQL_METHODS.has(call.methodName) &&
+      call.args.length > 0 &&
+      call.args[0].text.trim().startsWith('{')
+    ) {
+      const filterText = call.args[0].text;
+      // Strip scalar coercions like String(x), Number(x), parseInt(x), Boolean(x), new ObjectId(x)
+      const cleanedFilter = filterText.replace(/\b(?:String|Number|parseInt|Boolean|ObjectId)\s*\([^)]*\)/g, '');
+      const tainted = findTaintedInExpr(cleanedFilter, call.scopeId);
+      if (tainted && !tainted.sanitized.has('nosql_injection') && !lineClears.has('nosql_injection')) {
+        const sinkLoc = makeLocation(filePath, call.startLine, lines[call.startLine - 1]?.trim() || call.fullText.split('\n')[0], call.startColumn);
+        addResult({
+          hasTaintedSink: true,
+          sourceType: tainted.sourceType,
+          sinkType: 'nosql_injection',
+          flow: [
+            ...tainted.propagationPath,
+            { location: sinkLoc, label: `Sink: NoSQL query filter (${call.callee})`, kind: 'sink' },
+          ],
+        });
+      }
+    }
+
+    // 1C. Intra-file helper sink wrappers
+    const localHelper = helperSummaries.get(call.methodName);
+    if (localHelper && (call.startLine < localHelper.startLine || call.startLine > localHelper.endLine)) {
+      for (const hit of localHelper.sinkHits) {
+        const arg = call.args[hit.paramIndex];
+        if (!arg || arg.isLiteral) continue;
+        const tainted = findTaintedInExpr(arg.text, call.scopeId);
+        if (!tainted || tainted.sanitized.has(hit.sink.type)) continue;
+
+        addResult({
+          hasTaintedSink: true,
+          sourceType: tainted.sourceType,
+          sinkType: hit.sink.type,
+          flow: [
+            ...tainted.propagationPath,
+            {
+              location: makeLocation(filePath, call.startLine, lines[call.startLine - 1]?.trim() || call.fullText),
+              label: `Inter-procedural call to ${localHelper.name}(${tainted.currentVariable})`,
+              kind: 'propagator',
+            },
+            {
+              location: makeLocation(filePath, hit.sinkLine, hit.sinkSnippet),
+              label: `Sink in ${localHelper.name}(): ${hit.sink.description}`,
+              kind: 'sink',
+            },
+          ],
+        });
+      }
+    }
+
+    // 1D. Cross-file imported helper sinks (via ProjectSymbolGraph)
+    if (options?.projectGraph) {
+      const extSummary = options.projectGraph.resolveImportedFunction(filePath, call.callee);
+      if (extSummary && extSummary.sinkHits.length > 0) {
+        for (const hit of extSummary.sinkHits) {
+          const arg = call.args[hit.paramIndex];
+          if (!arg || arg.isLiteral) continue;
+          const tainted = findTaintedInExpr(arg.text, call.scopeId);
+          if (!tainted || tainted.sanitized.has(hit.sinkType) || lineClears.has(hit.sinkType)) continue;
+          if (isGuardedInScope(hit.sinkType, call.scopeId, call)) continue;
+
+          addResult({
+            hasTaintedSink: true,
+            sourceType: tainted.sourceType,
+            sinkType: hit.sinkType,
+            flow: [
+              ...tainted.propagationPath,
+              {
+                location: makeLocation(filePath, call.startLine, lines[call.startLine - 1]?.trim() || call.fullText),
+                label: `Cross-file call to ${extSummary.name}() in ${extSummary.filePath}`,
+                kind: 'propagator',
+              },
+              {
+                location: makeLocation(extSummary.filePath, hit.sinkLine, hit.sinkSnippet),
+                label: `Cross-file sink in ${extSummary.name}(): ${hit.sinkDescription}`,
+                kind: 'sink',
+              },
+            ],
+          });
+        }
+      }
+    }
+  }
+
+  // Sink Pass 2: Non-call assignment sinks (`element.innerHTML = x`, PHP `echo $x`)
+  const nonCallSinks = langConfig.taintSinks.filter(
+    (s) => s.pattern === 'innerHTML' || s.pattern.startsWith('echo '),
+  );
+  if (nonCallSinks.length > 0) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith('//') || line.startsWith('#')) continue;
+      const scopeId = getScopeAtLine(model, i + 1);
+      const lineClears = getSanitizerMatches(line, langConfig.sanitizers);
+
+      for (const sink of nonCallSinks) {
+        if (sink.pattern === 'innerHTML' && !/\.innerHTML\s*\+?=/.test(line)) continue;
+        if (sink.pattern.startsWith('echo ') && !/\becho\s+/.test(line)) continue;
+        if (lineClears.has(sink.type)) continue;
+
+        const rhs = sink.pattern === 'innerHTML' ? line.split(/\.innerHTML\s*\+?=/)[1] || '' : line.replace(/^\s*echo\s+/, '');
+        const tainted = findTaintedInExpr(rhs, scopeId);
+        if (!tainted || tainted.sanitized.has(sink.type)) continue;
+
+        addResult({
           hasTaintedSink: true,
           sourceType: tainted.sourceType,
           sinkType: sink.type,
           flow: [
             ...tainted.propagationPath,
             {
-              location: {
-                file: filePath,
-                startLine: i + 1,
-                startColumn: 0,
-                endLine: i + 1,
-                endColumn: line.length,
-                snippet: line,
-              },
+              location: makeLocation(filePath, i + 1, line),
               label: `Sink: ${sink.description}`,
               kind: 'sink',
             },
@@ -645,49 +704,7 @@ function findTaintSinksRegex(
         });
       }
     }
-
-    // 2. Inter-procedural sink wrapper hits (calling a helper function in the file that feeds a sink)
-    for (const [helperName, summary] of helperSummaries.entries()) {
-      if (summary.sinkHits.length === 0) continue;
-      if (i + 1 >= summary.startLine && i + 1 <= summary.endLine) continue;
-      if (!new RegExp(`\\b${helperName}\\s*\\(`).test(line)) continue;
-
-      for (const hit of summary.sinkHits) {
-        if (tainted.sanitized.has(hit.sink.type)) continue;
-        results.push({
-          hasTaintedSink: true,
-          sourceType: tainted.sourceType,
-          sinkType: hit.sink.type,
-          flow: [
-            ...tainted.propagationPath,
-            {
-              location: {
-                file: filePath,
-                startLine: i + 1,
-                startColumn: 0,
-                endLine: i + 1,
-                endColumn: line.length,
-                snippet: line,
-              },
-              label: `Inter-procedural call to ${helperName}(${tainted.currentVariable})`,
-              kind: 'propagator',
-            },
-            {
-              location: {
-                file: filePath,
-                startLine: hit.sinkLine,
-                startColumn: 0,
-                endLine: hit.sinkLine,
-                endColumn: hit.sinkSnippet.length,
-                snippet: hit.sinkSnippet,
-              },
-              label: `Sink in ${helperName}(): ${hit.sink.description}`,
-              kind: 'sink',
-            },
-          ],
-        });
-      }
-    }
   }
+
   return results;
 }

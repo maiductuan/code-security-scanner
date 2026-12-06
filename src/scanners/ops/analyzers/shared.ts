@@ -2,7 +2,7 @@ import type { ScanFileContext } from '../../../types/scanner.js';
 import { isInSafeASTContext, isPatternDefinitionContext } from '../../base-scanner.js';
 
 const TEST_OR_SCRIPT_PATH_RE =
-  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|seeds?|seeders?|migrations?|scripts?|tools?|bin)[\\/]/i;
+  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|seeds?|seeders?|migrations?|knex_migrations|scripts?|tools?|bin|samples?|playgrounds?|docs_src|caddytest|types|extra[\\/](?:release|push-examples))[\\/]/i;
 const TEST_FILE_RE =
   /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec))\.)/i;
 const FRONTEND_PATH_RE =

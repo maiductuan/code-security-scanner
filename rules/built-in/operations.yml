@@ -306,6 +306,25 @@ rules:
       - https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS
       - https://cwe.mitre.org/data/definitions/1333.html
 
+  - id: ops/correlated-subquery
+    name: Multiple Correlated SQL Subqueries (SQL N+1)
+    description: Detects SQL queries embedding multiple inline correlated aggregate subqueries per row instead of pre-aggregated CTEs or JOINs
+    category: ops-performance
+    subcategory: correlated-subquery
+    severity: medium
+    confidence: medium
+    cwe: [CWE-1050]
+    owasp: ["API4:2023"]
+    languages: [javascript, typescript, python, php, java, go, ruby, csharp]
+    patterns:
+      - regex: "\\(\\s*SELECT\\s+(?:COUNT|SUM|AVG|MIN|MAX)\\s*\\([^)]*\\)[\\s\\S]{0,200}?\\bFROM\\b"
+        message: SQL query embeds multiple correlated aggregate subqueries
+    fix:
+      description: Replace inline correlated subqueries with pre-aggregated CTEs (WITH ... GROUP BY) joined via LEFT JOIN
+    tags: [ops, performance, sql-n-plus-one, database]
+    references:
+      - https://cwe.mitre.org/data/definitions/1050.html
+
   # ── Operations: Database Connections & Locks ──
   - id: ops/io-in-transaction
     name: External Network or Blocking I/O Inside DB Transaction

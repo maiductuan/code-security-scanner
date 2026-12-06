@@ -797,4 +797,130 @@ const bad2 = re.compile(r'(a+)+');
       ).toBe(true);
     });
   });
+
+  describe('Long Multi-line SQL Subqueries & Correlated Subqueries (OPS-OOM-001, OPS-PERF-005)', () => {
+    it('flags long 30+ line SQL SELECT with nested COUNT(*) and LATERAL LIMIT 1 when outer LIMIT is missing (OPS-OOM-001)', () => {
+      const badLongSql = `
+async function listRepos(client, workspaceId) {
+  const res = await client.query(
+    \`SELECT
+       p.id,
+       p.name,
+       p.source_type,
+       p.repo_full_name,
+       p.git_host,
+       p.default_branch,
+       p.deploy_url,
+       p.auto_scan_on_push,
+       p.github_installation_id,
+       p.created_at,
+       p.updated_at,
+       p.is_archived,
+       p.language,
+       p.visibility,
+       p.last_commit_sha,
+       wc.name AS credential_name,
+       wc.token_hint AS credential_hint,
+       latest.id AS latest_scan_id,
+       latest.status AS latest_status,
+       latest.grade AS latest_grade,
+       latest.score AS latest_score,
+       (SELECT COUNT(*)::int FROM scans s2 WHERE s2.project_id = p.id) AS total_scans
+     FROM projects p
+     LEFT JOIN workspace_credentials wc ON wc.id = p.credential_id
+     LEFT JOIN LATERAL (
+       SELECT id, status, grade, score
+       FROM scans
+       WHERE project_id = p.id
+       ORDER BY created_at DESC
+       LIMIT 1
+     ) latest ON TRUE
+     WHERE p.workspace_id = $1
+     ORDER BY p.created_at DESC\`,
+    [workspaceId],
+  );
+  return res.rows;
+}
+`;
+      expect(
+        analyzeOomMemory(makeContext(badLongSql, 'src/api/repos/route.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-OOM-001',
+        ),
+      ).toBe(true);
+
+      const safePagedSql = badLongSql.replace(
+        'ORDER BY p.created_at DESC`',
+        'ORDER BY p.created_at DESC\n     LIMIT $2 OFFSET $3`',
+      );
+      expect(
+        analyzeOomMemory(makeContext(safePagedSql, 'src/api/repos/route.ts', 'typescript')).filter(
+          f => f.ruleId === 'OPS-OOM-001',
+        ).length,
+      ).toBe(0);
+
+      const safeGroupedSql = `
+async function countStats(client, scanIds) {
+  return client.query(\`
+    SELECT scan_id, COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical_count
+    FROM findings
+    WHERE scan_id = ANY($1::uuid[])
+    GROUP BY scan_id
+  \`, [scanIds]);
+}
+`;
+      expect(
+        analyzeOomMemory(makeContext(safeGroupedSql, 'src/api/findings/route.ts', 'typescript')).filter(
+          f => f.ruleId === 'OPS-OOM-001',
+        ).length,
+      ).toBe(0);
+    });
+
+    it('flags multiple inline correlated aggregate subqueries (SQL N+1) while allowing CTE GROUP BY + LEFT JOIN (OPS-PERF-005)', () => {
+      const badCorrelated = `
+async function listScans(client, workspaceId) {
+  return client.query(
+    \`SELECT
+       s.id,
+       s.status,
+       (SELECT COUNT(*)::int FROM findings f WHERE f.scan_id = s.id AND f.severity = 'critical') AS critical_count,
+       (SELECT COUNT(*)::int FROM findings f WHERE f.scan_id = s.id AND f.severity = 'high') AS high_count,
+       (SELECT COUNT(*)::int FROM findings f WHERE f.scan_id = s.id AND f.status = 'open') AS open_count
+     FROM scans s
+     WHERE s.workspace_id = $1
+     ORDER BY s.created_at DESC
+     LIMIT 50\`,
+    [workspaceId],
+  );
+}
+`;
+      const findings = analyzeOpsPerformance(
+        makeContext(badCorrelated, 'src/api/scans/route.ts', 'typescript'),
+      );
+      const perf005 = findings.filter(f => f.ruleId === 'OPS-PERF-005');
+      expect(perf005.length).toBe(1);
+      expect(perf005[0].severity).toBe('medium');
+
+      const safeCte = `
+async function listScansSafe(client, workspaceId) {
+  return client.query(
+    \`WITH paged_scans AS (
+       SELECT id, status FROM scans WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3
+     ),
+     finding_counts AS (
+       SELECT scan_id, COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical_count
+       FROM findings WHERE scan_id IN (SELECT id FROM paged_scans) GROUP BY scan_id
+     )
+     SELECT p.*, COALESCE(fc.critical_count, 0) AS critical_count
+     FROM paged_scans p LEFT JOIN finding_counts fc ON fc.scan_id = p.id\`,
+    [workspaceId, 25, 0],
+  );
+}
+`;
+      expect(
+        analyzeOpsPerformance(makeContext(safeCte, 'src/api/scans/route.ts', 'typescript')).some(
+          f => f.ruleId === 'OPS-PERF-005',
+        ),
+      ).toBe(false);
+    });
+  });
 });
