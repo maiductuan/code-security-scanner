@@ -102,3 +102,14 @@ When adding new rules in `rules/built-in/`:
 - **Unique IDs**: Use prefix namespaces (e.g., `security/`, `quality/`).
 - **Clear Messages**: Provide actionable remediation messages and reference links (e.g. OWASP/CWE links).
 - **Safe Equivalents**: For every vulnerable pattern added to `examples/` to test a new rule, you **must** also add a corresponding `safe` version in the benchmark code to verify that the scanner does not flag it as a False Positive.
+
+---
+
+## 📦 Publishing to npm (Staged Publishing)
+- **Credential Binding**: `C:\Users\pc\.npmrc` reads `${NPM_TOKEN}` from the Windows User Environment Variable `NPM_TOKEN` — never write plaintext tokens into `.npmrc` or repository files.
+- **Why Direct `npm publish` Returns `403 E_STAGE_REQUIRED`**: The configured `NPM_TOKEN` enforces npm **Staged Publishing**, so `npm publish --access public` is rejected by policy (`403 Forbidden (E_STAGE_REQUIRED)`), not due to missing permissions.
+- **Required Publish Command on Local Machine**: Because global `npm` `11.0.0` does not include the `stage` subcommand, always stage-publish with:
+  ```powershell
+  $env:NPM_TOKEN = [Environment]::GetEnvironmentVariable('NPM_TOKEN', 'User'); npx -y npm@latest stage publish
+  ```
+- **Web Approval Step**: After `npx -y npm@latest stage publish` succeeds, approve the staged version in **npmjs.com → Profile → Staged Packages** (`https://www.npmjs.com/settings/maiductuan/packages`) once automated review finishes.
