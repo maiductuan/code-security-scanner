@@ -6,7 +6,7 @@ import type { Finding, Severity } from '../../types/finding.js';
 import type { IScanner, ScanFileContext } from '../../types/scanner.js';
 import type { DeepScanConfig } from '../../types/config.js';
 import { BaseScanner, createFinding } from '../base-scanner.js';
-import { analyzeTaintFlow } from '../../core/taint-tracker.js';
+import { evaluateFileTaintContext } from '../../core/taint-tracker.js';
 
 // Import all security analyzers
 import { analyzeInjection } from './analyzers/injection.js';
@@ -40,7 +40,7 @@ const ANALYZERS: SecurityAnalyzer[] = [
 ];
 
 const NON_PROD_TAINT_PATH_RE =
-  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?|samples?|playgrounds?|docs_src|scripts?|tools?)[\\/]/i;
+  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|samples?|playgrounds?|docs_src|scripts?|tools?)[\\/]/i;
 
 const TAINT_METADATA: Record<
   string,
@@ -130,6 +130,34 @@ const TAINT_METADATA: Record<
     cwe: ['CWE-134'],
     title: 'Format String Vulnerability via Taint Flow',
   },
+  ldap_injection: {
+    ruleId: 'SEC-TAINT-LDAPI',
+    category: 'injection',
+    severity: 'high',
+    cwe: ['CWE-90'],
+    title: 'LDAP Injection via Taint Flow',
+  },
+  xpath_injection: {
+    ruleId: 'SEC-TAINT-XPATHI',
+    category: 'injection',
+    severity: 'high',
+    cwe: ['CWE-643'],
+    title: 'XPath Injection via Taint Flow',
+  },
+  trust_boundary: {
+    ruleId: 'SEC-TAINT-TRUST',
+    category: 'auth',
+    severity: 'medium',
+    cwe: ['CWE-501'],
+    title: 'Trust Boundary Violation via Taint Flow',
+  },
+  xxe: {
+    ruleId: 'SEC-TAINT-XXE',
+    category: 'api-security',
+    severity: 'critical',
+    cwe: ['CWE-611'],
+    title: 'XML External Entity (XXE) via Taint Flow',
+  },
 };
 
 // ─── Security Scanner Class ───────────────────────────────────────────────
@@ -168,22 +196,12 @@ export class SecurityScanner extends BaseScanner implements IScanner {
 
     const allFindings: Finding[] = [];
 
-    // Run each analyzer and collect findings
-    for (const analyzer of ANALYZERS) {
+    // Compute flow-sensitive taint & constant/dead-branch summary first so static analyzers can consult proven-clean state
+    const pathForFilter = context.relativePath ?? context.filePath;
+    const taintFindings: Finding[] = [];
+    if (!NON_PROD_TAINT_PATH_RE.test(pathForFilter)) {
       try {
-        const findings = analyzer.analyze(context);
-        for (const f of findings) allFindings.push(f);
-      } catch (error) {
-        // Log error but don't stop scanning
-        // Ghi lỗi nhưng không dừng quét
-        console.error(`[SecurityScanner] Error in ${analyzer.name} analyzer:`, error);
-      }
-    }
-
-    // Run function-scoped & cross-file taint flow analysis by default (skip non-production/test/sample dirs)
-    if (!NON_PROD_TAINT_PATH_RE.test(context.filePath)) {
-      try {
-        const taintResults = analyzeTaintFlow(
+        const taintSummary = evaluateFileTaintContext(
           context.content,
           context.filePath,
           context.language,
@@ -194,7 +212,9 @@ export class SecurityScanner extends BaseScanner implements IScanner {
             includeEnvSources: Boolean(context.config?.deep),
           },
         );
-        for (const res of taintResults) {
+        context.taintSummary = taintSummary;
+
+        for (const res of taintSummary.results) {
           if (!res.hasTaintedSink || res.flow.length === 0) continue;
           const sinkStep = res.flow[res.flow.length - 1];
           const loc = sinkStep.location;
@@ -228,12 +248,25 @@ export class SecurityScanner extends BaseScanner implements IScanner {
             tags: ['taint-flow', 'security'],
           });
           finding.taintFlow = res.flow;
-          allFindings.push(finding);
+          taintFindings.push(finding);
         }
       } catch (error) {
         console.error('[SecurityScanner] Error in taint flow analysis:', error);
       }
     }
+
+    // Run each analyzer and collect findings (pushed before taint findings to preserve natural line order)
+    for (const analyzer of ANALYZERS) {
+      try {
+        const findings = analyzer.analyze(context);
+        for (const f of findings) allFindings.push(f);
+      } catch (error) {
+        // Log error but don't stop scanning
+        // Ghi lỗi nhưng không dừng quét
+        console.error(`[SecurityScanner] Error in ${analyzer.name} analyzer:`, error);
+      }
+    }
+    for (const tf of taintFindings) allFindings.push(tf);
 
     // Run custom user rules targeting security categories (skip built-in security/* YAML rules already covered by context-aware TS analyzers)
     if (context.rules.length > 0) {

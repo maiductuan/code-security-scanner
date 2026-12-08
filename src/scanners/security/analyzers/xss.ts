@@ -295,7 +295,9 @@ export function analyzeXSS(context: ScanFileContext): Finding[] {
 
   if (content.length < 10) return findings;
 
-  const relPath = filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
+  const relPath =
+    context.relativePath ??
+    filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
   if (/(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?)[\\/]/i.test(relPath)) {
     return findings;
   }

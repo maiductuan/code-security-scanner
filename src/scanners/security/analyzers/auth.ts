@@ -141,6 +141,24 @@ const AUTH_PATTERNS: AuthPattern[] = [
     ruleId: 'SEC-AUTH-003',
     cwe: ['CWE-614'],
   },
+  {
+    regex: /\.setSecure\s*\(\s*false\s*\)/,
+    message: 'Java Cookie.setSecure(false) transmits cookie over unencrypted HTTP – set setSecure(true)',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'session',
+    ruleId: 'SEC-AUTH-003',
+    cwe: ['CWE-614'],
+  },
+  {
+    regex: /\.set_cookie\s*\([^)]*\bsecure\s*=\s*False\b/,
+    message: 'Python set_cookie() called with secure=False – cookie can be transmitted over unencrypted HTTP',
+    severity: 'high',
+    confidence: 'high',
+    subcategory: 'session',
+    ruleId: 'SEC-AUTH-003',
+    cwe: ['CWE-614'],
+  },
 
   // ── Hardcoded JWT secrets ──
   {
@@ -334,6 +352,41 @@ export function analyzeAuth(context: ScanFileContext): Finding[] {
           tags: ['auth', 'owasp-top10'],
         }),
       );
+    }
+  }
+
+  // Multi-line Python set_cookie(..., secure=False) via AST callSites
+  if (context.codeModel && context.language === 'python') {
+    const reportedLines = new Set(findings.map(f => f.location.startLine));
+    for (const call of context.codeModel.callSites) {
+      if (call.methodName === 'set_cookie' && call.args.some(a => /^secure\s*=\s*False\b/.test(a.text.trim()))) {
+        if (!reportedLines.has(call.startLine)) {
+          reportedLines.add(call.startLine);
+          findings.push(
+            createFinding({
+              ruleId: 'SEC-AUTH-003',
+              scanner: 'security',
+              severity: 'high',
+              confidence: 'high',
+              category: 'auth',
+              subcategory: 'session',
+              title: 'Authentication / Authorization Issue',
+              message: 'Python set_cookie() called with secure=False – cookie can be transmitted over unencrypted HTTP',
+              filePath,
+              lineNumber: call.startLine,
+              column: call.startColumn,
+              snippet: extractSnippet(content, call.startLine),
+              cwe: ['CWE-614'],
+              owasp: ['A07:2021'],
+              fix: {
+                description: 'Set secure=True and httponly=True on cookies transmitted over HTTPS.',
+                references: ['https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html'],
+              },
+              tags: ['auth', 'owasp-top10'],
+            }),
+          );
+        }
+      }
     }
   }
 

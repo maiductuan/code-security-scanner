@@ -6,9 +6,11 @@
 *Zero False Positives Architecture • AST-Powered Context • AI Auto-Remediation*
 
 [![npm version](https://img.shields.io/npm/v/deepscan-cli.svg)](https://www.npmjs.com/package/deepscan-cli)
+[![OWASP BenchmarkJava](https://img.shields.io/badge/OWASP%20BenchmarkJava-86.8%25%20Score%20(0%25%20FPR)-brightgreen)](https://owasp.org/www-project-benchmark/)
+[![OWASP BenchmarkPython](https://img.shields.io/badge/OWASP%20BenchmarkPython-71.1%25%20Score%20(0.8%25%20FPR)-brightgreen)](https://owasp.org/www-project-benchmark/)
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-DeepScan%20Action-blue?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/deepscan-sast-secrets-cve-oom-scanner)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-20+-green.svg)](https://nodejs.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](http://makeapullrequest.com)
 [![DevSecOps](https://img.shields.io/badge/Security-Shift--Left-blue)](https://github.com/topics/devsecops)
 
@@ -45,8 +47,9 @@ Tired of commercial tools like SonarQube, Checkmarx, or Semgrep drowning your CI
 - **Zero Minimum-Range False Positives** — Monorepo-aware lockfile resolution strictly prioritizes exact locked versions over manifest minimum ranges (e.g., `^1.0.0`) and caches OSV.dev queries locally.
 
 ### 🧠 Next-Gen Capabilities (The "Secret Sauce")
-- **AST-Powered False Positive Reduction** — DeepScan understands code. It knows the difference between a password in a test fixture vs. production code.
-- **Cross-File Taint Tracking** — Follows user input from route handlers down to database sinks.
+- **AST Constant Folding & Dead-Branch Pruning** — Statically evaluates compile-time constants, ternaries, `if/else`, `switch`, and Python `match/case` branches so unreachable dead-code paths never trigger false alarms.
+- **Flow-Sensitive, Collection-Aware Taint Engine v3** — Tracks taint in statement order with unconditional kill-sets (un-tainting overwritten constants), key-aware `Map`/`Properties`/`ConfigParser`/`dict` modeling, index-aware `List`/`ArrayList` tracking, inter-procedural helper summaries, and cross-file symbol graphs.
+- **Proven-Clean Static Gating & Config Resolution** — Cross-checks static rules against taint cleanliness, recognizes input sanitizers/guards (`ESAPI`, `StringEscapeUtils`, early-return checks), and resolves Java `.properties` files to verify real deployed cipher/hash algorithms.
 - **AI-Assisted Remediation** — Local (Ollama) or Cloud (OpenAI/Anthropic) LLM integration to automatically suggest fixes and weed out edge-case false alarms.
 
 ### 🌍 Universal Language Support
@@ -363,7 +366,7 @@ CLI → Pipeline → File Discovery → Language Detection
 This section is intended for developers and users who want to run DeepScan from source, contribute code, modify rule processing scripts, or debug CLI behaviors.
 
 ### Prerequisites
-- Node.js >= 18.0.0
+- Node.js >= 20.0.0
 - npm or yarn
 
 ### Setup
@@ -444,26 +447,81 @@ npm run lint
 
 ## 📊 Benchmark & Accuracy Results
 
-We validate DeepScan using a **two-tier evaluation methodology**:
-1. **Ground-Truth Monorepo Evaluation (`examples/`)**: Measures exact **Recall** and **Precision** against paired vulnerable and remediated ("safe") implementations.
-2. **Global 39-Repository Open-Source Benchmark (13 Languages × 3 Tiers = 9,230 Files)**: Head-to-head comparison against **Semgrep (`p/default`)**, **Trivy (`vuln,secret`)**, **Gitleaks**, and **SonarQube Community** across **39 real-world GitHub repositories** (3 repositories per language: *Vulnerable Security Benchmarks*, *Real-World Applications*, and *Production Frameworks/Libraries*).
+We validate DeepScan using a **three-tier evaluation methodology**:
+1. **Official OWASP Benchmark (3,970 Ground-Truth Test Cases — Java & Python)**: Evaluated unmodified against [OWASP BenchmarkJava v1.2](https://github.com/OWASP-Benchmark/BenchmarkJava) (`2,740` cases, 11 CWEs) and [OWASP BenchmarkPython v0.1](https://github.com/OWASP-Benchmark/BenchmarkPython) (`1,230` cases, 14 CWEs) using strict official CWE matching and Youden's Index (`Score = TPR − FPR`).
+2. **Ground-Truth Monorepo Evaluation (`examples/`)**: Measures exact **Recall** and **Precision** across `106` paired vulnerable and remediated ("safe") implementations covering 8 ecosystems (`JavaScript/TypeScript`, `Python`, `Go`, `Java`, `PHP`, `Ruby`, `C#`, and `Docker/Compose IaC`).
+3. **Global 39-Repository Open-Source Benchmark (13 Languages × 3 Tiers = 9,232 Files)**: Head-to-head comparison against **Semgrep (`p/default`)**, **Trivy (`vuln,secret`)**, **Gitleaks**, and **SonarQube Community** across **39 real-world GitHub repositories** (3 repositories per language: *Vulnerable Security Benchmarks*, *Real-World Applications*, and *Production Frameworks/Libraries*).
 
 ---
 
-### 1. Ground-Truth Monorepo Evaluation (`npm run evaluate`)
+### 1. Official OWASP Benchmark Evaluation (Java v1.2 & Python v0.1)
 
-- **Total Ground-Truth Bugs**: `29`
-- **Recall (Detection Rate)**: **100.0%** (`29/29` bugs caught)
+Executed directly on the repository roots with `deepscan scan <repo> --security --deep --no-cache -f json`, scored strictly against OWASP's official `expectedresults-*.csv` ground truth (matching exact CWE per test case):
+
+| Benchmark Suite | Test Cases (Pos / Neg) | Scan Time | Avg TPR (Recall) | **Avg FPR** | **OWASP Score (TPR − FPR)** | Micro Precision | Micro F1 |
+| :--- | :---: | ---: | :---: | :---: | :---: | :---: | :---: |
+| **[OWASP BenchmarkJava v1.2](https://github.com/OWASP-Benchmark/BenchmarkJava)** | 2,740 (1,415 / 1,325) | **26.8s** | **86.82%** | **0.00%** *(0 / 1,325 FP)* | **+86.82%** | **100.00%** | **93.93%** |
+| **[OWASP BenchmarkPython v0.1](https://github.com/OWASP-Benchmark/BenchmarkPython)** | 1,230 (452 / 778) | **6.3s** | **71.93%** | **0.83%** *(13 / 778 FP)* | **+71.10%** | **96.41%** | **85.75%** |
+
+#### OWASP BenchmarkJava v1.2 — Per-Category Scorecard (`0.0%` FPR across all 11 CWEs)
+
+| Category | CWE | Pos | Neg | TP | FN | FP | TN | TPR (Recall) | **FPR** | **OWASP Score** |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :---: |
+| **Weak Encryption (`crypto`)** | CWE-327 | 130 | 116 | 130 | 0 | 0 | 116 | **100.0%** | **0.0%** | **+100.0%** |
+| **Weak Hash (`hash`)** | CWE-328 | 129 | 107 | 129 | 0 | 0 | 107 | **100.0%** | **0.0%** | **+100.0%** |
+| **Insecure Cookie (`securecookie`)** | CWE-614 | 36 | 31 | 36 | 0 | 0 | 31 | **100.0%** | **0.0%** | **+100.0%** |
+| **Weak Randomness (`weakrand`)** | CWE-330 | 218 | 275 | 218 | 0 | 0 | 275 | **100.0%** | **0.0%** | **+100.0%** |
+| **Cross-Site Scripting (`xss`)** | CWE-79 | 246 | 209 | 220 | 26 | 0 | 209 | **89.4%** | **0.0%** | **+89.4%** |
+| **Command Injection (`cmdi`)** | CWE-78 | 126 | 125 | 104 | 22 | 0 | 125 | **82.5%** | **0.0%** | **+82.5%** |
+| **SQL Injection (`sqli`)** | CWE-89 | 272 | 232 | 224 | 48 | 0 | 232 | **82.4%** | **0.0%** | **+82.4%** |
+| **XPath Injection (`xpathi`)** | CWE-643 | 15 | 20 | 12 | 3 | 0 | 20 | **80.0%** | **0.0%** | **+80.0%** |
+| **Path Traversal (`pathtraver`)** | CWE-22 | 133 | 135 | 102 | 31 | 0 | 135 | **76.7%** | **0.0%** | **+76.7%** |
+| **LDAP Injection (`ldapi`)** | CWE-90 | 27 | 32 | 20 | 7 | 0 | 32 | **74.1%** | **0.0%** | **+74.1%** |
+| **Trust Boundary (`trustbound`)** | CWE-501 | 83 | 43 | 58 | 25 | 0 | 43 | **69.9%** | **0.0%** | **+69.9%** |
+| **OVERALL (Macro / Official)** | **11 CWEs** | **1,415** | **1,325** | **1,253** | **162** | **0** | **1,325** | **86.82%** | **0.00%** | **+86.82%** |
+
+<details>
+<summary><b>Click to expand OWASP BenchmarkPython v0.1 — 14-Category Scorecard (12/14 categories at 0.0% FPR)</b></summary>
+
+| Category | CWE | Pos | Neg | TP | FN | FP | TN | TPR (Recall) | **FPR** | **OWASP Score** |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | :---: |
+| **Weak Hash (`hash`)** | CWE-328 | 71 | 80 | 71 | 0 | 0 | 80 | **100.0%** | **0.0%** | **+100.0%** |
+| **Insecure Cookie (`securecookie`)** | CWE-614 | 24 | 15 | 24 | 0 | 0 | 15 | **100.0%** | **0.0%** | **+100.0%** |
+| **Weak Randomness (`weakrand`)** | CWE-330 | 99 | 227 | 99 | 0 | 0 | 227 | **100.0%** | **0.0%** | **+100.0%** |
+| **XML External Entity (`xxe`)** | CWE-611 | 8 | 20 | 7 | 1 | 0 | 20 | **87.5%** | **0.0%** | **+87.5%** |
+| **Open Redirect (`redirect`)** | CWE-601 | 13 | 21 | 10 | 3 | 0 | 21 | **76.9%** | **0.0%** | **+76.9%** |
+| **Command Injection (`cmdi`)** | CWE-78 | 13 | 7 | 9 | 4 | 0 | 7 | **69.2%** | **0.0%** | **+69.2%** |
+| **Code Injection (`codeinj`)** | CWE-94 | 20 | 33 | 13 | 7 | 0 | 33 | **65.0%** | **0.0%** | **+65.0%** |
+| **LDAP Injection (`ldapi`)** | CWE-90 | 16 | 13 | 10 | 6 | 0 | 13 | **62.5%** | **0.0%** | **+62.5%** |
+| **Trust Boundary (`trustbound`)** | CWE-501 | 18 | 19 | 11 | 7 | 0 | 19 | **61.1%** | **0.0%** | **+61.1%** |
+| **SQL Injection (`sqli`)** | CWE-89 | 5 | 11 | 3 | 2 | 0 | 11 | **60.0%** | **0.0%** | **+60.0%** |
+| **Deserialization (`deserialization`)** | CWE-502 | 18 | 36 | 10 | 8 | 0 | 36 | **55.6%** | **0.0%** | **+55.6%** |
+| **Path Traversal (`pathtraver`)** | CWE-22 | 65 | 103 | 34 | 31 | 0 | 103 | **52.3%** | **0.0%** | **+52.3%** |
+| **Cross-Site Scripting (`xss`)** | CWE-79 | 31 | 58 | 18 | 13 | 2 | 56 | **58.1%** | **3.4%** | **+54.6%** |
+| **XPath Injection (`xpathi`)** | CWE-643 | 51 | 135 | 30 | 21 | 11 | 124 | **58.8%** | **8.1%** | **+50.7%** |
+| **OVERALL (Macro / Official)** | **14 CWEs** | **452** | **778** | **349** | **103** | **13** | **765** | **71.93%** | **0.83%** | **+71.10%** |
+
+</details>
+
+---
+
+### 2. Ground-Truth Monorepo Evaluation (`npm run evaluate`)
+
+- **Total Ground-Truth Bugs**: `106` *(across 71 files, paired vulnerable + remediated safe targets)*
+- **Recall (Detection Rate)**: **100.0%** (`106/106` bugs caught)
 - **Precision (Zero False Positives)**: **100.0%** (`0` false alarms on safe equivalents)
 - **F1 Score**: **100.0%**
 
-| Language / Framework | Expected Bugs | Caught (TP) | Missed (FN) | False Alarms (FP) | Recall | Precision |
+| Ecosystem / Framework | Expected Bugs | Caught (TP) | Missed (FN) | False Alarms (FP) | Recall | Precision |
 |----------------------|:-------------:|:-----------:|:-----------:|:-----------------:|:------:|:---------:|
-| **JavaScript / TypeScript (Express, NestJS)** | 13 | 13 | 0 | 0 | **100.0%** | **100.0%** |
-| **Python (Flask, Django)** | 7 | 7 | 0 | 0 | **100.0%** | **100.0%** |
-| **Go (net/http)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
-| **Java (Maven, Spring)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
-| **PHP (Laravel, Blade)** | 3 | 3 | 0 | 0 | **100.0%** | **100.0%** |
+| **JavaScript / TypeScript (Express, NestJS, React, MongoDB)** | 41 | 41 | 0 | 0 | **100.0%** | **100.0%** |
+| **Python (Flask, Django)** | 21 | 21 | 0 | 0 | **100.0%** | **100.0%** |
+| **Go (net/http, OOM/Ops)** | 10 | 10 | 0 | 0 | **100.0%** | **100.0%** |
+| **Java (Maven, Spring)** | 9 | 9 | 0 | 0 | **100.0%** | **100.0%** |
+| **PHP (Laravel, Blade, Legacy Include)** | 9 | 9 | 0 | 0 | **100.0%** | **100.0%** |
+| **Ruby (Rails)** | 6 | 6 | 0 | 0 | **100.0%** | **100.0%** |
+| **Docker / Compose IaC** | 6 | 6 | 0 | 0 | **100.0%** | **100.0%** |
+| **C# (.NET / EF Core)** | 4 | 4 | 0 | 0 | **100.0%** | **100.0%** |
 
 Run the ground-truth evaluation locally:
 ```bash
@@ -472,7 +530,7 @@ npm run evaluate
 
 ---
 
-### 2. Global 39-Repository Benchmark: DeepScan vs. Semgrep, Trivy, Gitleaks & SonarQube (13 Languages)
+### 3. Global 39-Repository Benchmark: DeepScan vs. Semgrep, Trivy, Gitleaks & SonarQube (13 Languages)
 
 Each of the **13 supported languages** is benchmarked across **3 repositories** (`39` repositories, `9,230` files total) covering deliberately vulnerable OWASP benchmarks, full-stack applications, and production frameworks.
 

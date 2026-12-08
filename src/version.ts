@@ -19,7 +19,7 @@ function readPackageVersion(): string {
   } catch {
     // Ignore read error and fall back to default
   }
-  return '1.2.0';
+  return '1.4.0';
 }
 
 export const DEEPSCAN_VERSION = readPackageVersion();

@@ -4,12 +4,15 @@ import type { DeepScanConfig, OutputFormat } from './config.js';
 import type { Parser, Tree } from 'web-tree-sitter';
 import type { FileCodeModel } from '../core/code-model.js';
 import type { ProjectSymbolGraph } from '../core/project-graph.js';
+import type { FileTaintSummary } from '../core/taint-tracker.js';
 
 // ─── Scanner Interface ─────────────────────────────────────────────────────
 
 /** Context passed to scanners for each file */
 export interface ScanFileContext {
   filePath: string;
+  /** Path relative to scan target root (used for test/fixture filtering instead of absolute host path) */
+  relativePath?: string;
   content: string;
   language: string;
   tree: Tree | null;
@@ -22,6 +25,10 @@ export interface ScanFileContext {
   codeModel?: FileCodeModel;
   /** Repository-wide cross-file symbol & include graph */
   projectGraph?: ProjectSymbolGraph | null;
+  /** Parsed key-value maps from discovered .properties files (keyed by filename, e.g. application.properties) */
+  projectProperties?: Map<string, Map<string, string>>;
+  /** Pre-computed flow-sensitive taint & proven-clean variable summary for this file */
+  taintSummary?: FileTaintSummary;
 }
 
 /** Interface that all scanner engines must implement */

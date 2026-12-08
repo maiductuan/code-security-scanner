@@ -3,6 +3,7 @@
 
 import type { Finding } from '../../../types/finding.js';
 import type { ScanFileContext } from '../../../types/scanner.js';
+import { getScopeAtLine } from '../../../core/code-model.js';
 import { createFinding, extractSnippet, matchPattern, isInCommentOrString, isPatternDefinitionContext, isInSafeASTContext, isSafeSqlInterpolation } from '../../base-scanner.js';
 
 // ─── SQL Injection Detection ───────────────────────────────────────────────
@@ -40,8 +41,8 @@ const SQL_CONCAT_PATTERNS: Array<{ regex: RegExp; message: string }> = [
     message: 'SQL query interpolates user-controlled input directly',
   },
   {
-    // f"SELECT * FROM users WHERE name = '{name}'"  (Python f-string)
-    regex: /(?:f"\s*(?:SELECT\b[^"]*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b[^"]*\{[^}]+\}[^"]*"|f'\s*(?:SELECT\b[^']*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b[^']*\{[^}]+\}[^']*')/i,
+    // f"SELECT * FROM users WHERE name = '{name}'"  (Python f-string, supporting escaped quotes)
+    regex: /(?:f"\s*(?:SELECT\b(?:[^"\\]|\\.)*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b(?:[^"\\]|\\.)*\{[^}]+\}(?:[^"\\]|\\.)*"|f'\s*(?:SELECT\b(?:[^'\\]|\\.)*\bFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE)|CREATE\s+(?:TABLE|DATABASE)|ALTER\s+TABLE)\b(?:[^'\\]|\\.)*\{[^}]+\}(?:[^'\\]|\\.)*')/i,
     message: 'Python f-string used in SQL query – vulnerable to SQL injection',
   },
   {
@@ -464,20 +465,68 @@ function detectPatterns(
       if (isInCommentOrString(match.lineContent, match.column)) continue;
       if (isPatternDefinitionContext(match.lineContent, match.column)) continue;
 
-      // Skip SQL false positives: constants, literal-derived DDL, migration tables, structural template vars
+      // Skip matches inside proven-unreachable dead branches
+      if (context.taintSummary?.constInfo.isDeadLine(match.line)) continue;
+
+      // Helper: check if all dynamic variable references in a matched line/expression are proven clean (constant/safe) in this scope
+      const areLineVarsProvenClean = (exprText: string): boolean => {
+        const ts = context.taintSummary;
+        const model = context.codeModel;
+        if (!ts || !model) return false;
+        const scopeId = getScopeAtLine(model, match.line);
+        const cleanSet = ts.provenCleanVars.get(scopeId);
+        const taintedSet = ts.taintedVarsByScope.get(scopeId);
+        if (!cleanSet || cleanSet.size === 0) return false;
+
+        // Extract dynamic variable names from `+ var`, `{var}`, `${var}`, or call arguments `fn(var, ...)` / `fn(wrapper(var))`
+        const vars = new Set<string>();
+        for (const m of exprText.matchAll(/\+\s*([a-zA-Z_$][\w$]*)\b/g)) vars.add(m[1]);
+        for (const m of exprText.matchAll(/\b([a-zA-Z_$][\w$]*)\s*\+\s*["'`]/g)) vars.add(m[1]);
+        for (const m of exprText.matchAll(/\$?\{\s*([a-zA-Z_$][\w$]*)\s*\}/g)) vars.add(m[1]);
+        const callMatch = exprText.match(/(?:exec|ProcessBuilder|Popen|call|run|check_output|loads?|unsafe_load|decode)\s*\((.+)\)/);
+        if (callMatch) {
+          const argSegment = callMatch[1];
+          // Collect leaf identifier arguments (skipping dotted prefixes like `base64.urlsafe_b64decode` and keyword names like `shell=True`)
+          for (const im of argSegment.matchAll(/(?<![.\w])([a-zA-Z_$][\w$]*)\b(?!\s*[.(])/g)) {
+            const id = im[1];
+            if (!/^(?:True|False|None|true|false|null|shell|capture_output|encoding|utf|text|stdout|stderr|timeout|env|cwd)$/.test(id)) {
+              // Skip keyword argument names (`name=val`)
+              const afterIdx = (im.index ?? 0) + id.length;
+              if (!/^\s*=(?!=)/.test(argSegment.slice(afterIdx))) {
+                vars.add(id);
+              }
+            }
+          }
+        }
+
+        if (vars.size === 0) return false;
+        for (const v of vars) {
+          if (taintedSet?.has(v)) return false;
+          if (!cleanSet.has(v)) return false;
+        }
+        return true;
+      };
+
+      // Skip SQL false positives: constants, literal-derived DDL, migration tables, structural template vars, or proven-clean vars
       if (meta.ruleId === 'SEC-INJ-001' || meta.ruleId === 'SEC-INJ-002') {
         if (isSafeSqlInterpolation(content, filePath, match.line, match.lineContent)) {
           continue;
         }
+        if (areLineVarsProvenClean(match.lineContent)) {
+          continue;
+        }
       }
 
-      // For Command Injection / vm.runInContext, skip local CLI/build/dev scripts and safe/escaped invocations
+      // For Command Injection / vm.runInContext, skip local CLI/build/dev scripts and safe/escaped/proven-clean invocations
       if (meta.ruleId === 'SEC-INJ-003') {
-        const isLocalScript = /(?:^|[\\/])(?:scripts?|tools?|bin|dev)[\\/]/i.test(filePath);
-        const hasNetworkInput = /\b(?:req\b|request\b|app\.(?:get|post|put|delete|use)|router\.|http\.createServer|WebSocket|socket\.on|@Controller|@Get|@Post|flask|fastapi)\b/i.test(content);
+        const isLocalScript = /(?:^|[\\/])(?:scripts?|tools?|bin|dev)[\\/]/i.test(context.relativePath ?? filePath);
+        const hasNetworkInput = /\b(?:req\b|request\b|app\.(?:get|post|put|delete|use)|router\.|http\.createServer|WebSocket|socket\.on|@Controller|@Get|@Post|flask|fastapi|HttpServletRequest)\b/i.test(content);
         if (isLocalScript && !hasNetworkInput) continue;
 
         if (/\bescapeshellarg\s*\(/.test(match.lineContent) || /\bR\.exec\s*\(/.test(match.lineContent)) {
+          continue;
+        }
+        if (areLineVarsProvenClean(match.lineContent)) {
           continue;
         }
         if (/vm\.runIn(?:New)?Context\s*\(/.test(match.match)) {
@@ -489,9 +538,12 @@ function detectPatterns(
         }
       }
 
-      // Skip Java readObject() deserialization warnings when ObjectInputFilter or resolveClass allowlist is configured
-      if (meta.ruleId === 'SEC-INJ-006' && (context.language === 'java' || context.language === 'kotlin')) {
-        if (/\b(?:setObjectInputFilter|ObjectInputFilter|resolveClass)\b/.test(content)) {
+      // Skip deserialization warnings when deserialized argument is proven clean/constant, or Java allowlist is configured
+      if (meta.ruleId === 'SEC-INJ-006') {
+        if (areLineVarsProvenClean(match.lineContent)) {
+          continue;
+        }
+        if ((context.language === 'java' || context.language === 'kotlin') && /\b(?:setObjectInputFilter|ObjectInputFilter|resolveClass)\b/.test(content)) {
           continue;
         }
       }

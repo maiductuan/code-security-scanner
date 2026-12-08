@@ -30,6 +30,7 @@ export interface CallSite {
   startLine: number;
   endLine: number;
   startColumn: number;
+  startIndex?: number;
   fullText: string;
   scopeId: number;
 }
@@ -39,8 +40,29 @@ export interface AssignmentSite {
   rhsText: string;
   startLine: number;
   endLine: number;
+  startColumn?: number;
+  startIndex?: number;
   scopeId: number;
   isDestructuring: boolean;
+  /** True for +=, .=, etc. which append rather than overwrite */
+  isAugmented?: boolean;
+}
+
+export interface ReturnSite {
+  exprText: string;
+  startLine: number;
+  endLine: number;
+  startIndex?: number;
+  scopeId: number;
+}
+
+export interface SubscriptAssignmentSite {
+  objectText: string;
+  keyText: string;
+  rhsText: string;
+  startLine: number;
+  startIndex?: number;
+  scopeId: number;
 }
 
 export interface FileCodeModel {
@@ -49,6 +71,8 @@ export interface FileCodeModel {
   scopes: FunctionScope[];
   callSites: CallSite[];
   assignments: AssignmentSite[];
+  returns?: ReturnSite[];
+  subscriptAssignments?: SubscriptAssignmentSite[];
 }
 
 const REQUEST_DESTRUCTURED_KEYS = new Set(['params', 'query', 'body', 'headers', 'cookies']);
@@ -266,6 +290,8 @@ function buildFromTree(content: string, filePath: string, language: string, tree
   const scopes: FunctionScope[] = [];
   const callSites: CallSite[] = [];
   const assignments: AssignmentSite[] = [];
+  const returns: ReturnSite[] = [];
+  const subscriptAssignments: SubscriptAssignmentSite[] = [];
 
   let nextScopeId = 1;
   const scopeStack: number[] = [0];
@@ -379,6 +405,41 @@ function buildFromTree(content: string, filePath: string, language: string, tree
             startLine: node.startPosition.row + 1,
             endLine: node.endPosition.row + 1,
             startColumn: node.startPosition.column + 1,
+            startIndex: node.startIndex,
+            fullText: node.text.length > 2500 ? node.text.slice(0, 2500) : node.text,
+            scopeId: currentScopeId,
+          });
+        }
+      }
+    } else if (node.type === 'object_creation_expression' || node.type === 'new_expression') {
+      const typeNode = node.childForFieldName('type') || node.childForFieldName('constructor');
+      const argsNode = node.childForFieldName('arguments');
+      if (typeNode && argsNode) {
+        const cleanType = typeNode.text.replace(/<[^>]*>/g, '').replace(/\s+/g, '').trim();
+        const simpleType = cleanType.includes('.') ? cleanType.slice(cleanType.lastIndexOf('.') + 1) : cleanType;
+        if (simpleType && !CONTROL_KEYWORDS.has(simpleType)) {
+          const argList: CallArg[] = [];
+          for (let i = 0; i < argsNode.childCount; i++) {
+            const c = argsNode.child(i);
+            if (!c || c.type === '(' || c.type === ')' || c.type === ',') continue;
+            const { isLiteral, hasInterpolation } = classifyArgText(c.text);
+            argList.push({
+              text: c.text,
+              isLiteral,
+              hasInterpolation,
+              startLine: c.startPosition.row + 1,
+              endLine: c.endPosition.row + 1,
+            });
+          }
+          callSites.push({
+            callee: `new ${simpleType}`,
+            receiver: 'new',
+            methodName: simpleType,
+            args: argList,
+            startLine: node.startPosition.row + 1,
+            endLine: node.endPosition.row + 1,
+            startColumn: node.startPosition.column + 1,
+            startIndex: node.startIndex,
             fullText: node.text.length > 2500 ? node.text.slice(0, 2500) : node.text,
             scopeId: currentScopeId,
           });
@@ -397,19 +458,43 @@ function buildFromTree(content: string, filePath: string, language: string, tree
             rhsText: right.text,
             startLine: node.startPosition.row + 1,
             endLine: node.endPosition.row + 1,
+            startColumn: node.startPosition.column + 1,
+            startIndex: node.startIndex,
             scopeId: currentScopeId,
             isDestructuring,
+            isAugmented: false,
           });
         }
       }
     } else if (
       node.type === 'assignment_expression' ||
       node.type === 'assignment' ||
+      node.type === 'augmented_assignment' ||
+      node.type === 'augmented_assignment_expression' ||
       node.type === 'short_var_declaration'
     ) {
       const left = node.childForFieldName('left');
       const right = node.childForFieldName('right');
+      const opNode = node.childForFieldName('operator');
+      const isAug =
+        node.type === 'augmented_assignment' ||
+        node.type === 'augmented_assignment_expression' ||
+        Boolean(opNode && opNode.text !== '=' && opNode.text !== ':=');
       if (left && right) {
+        if (left.type === 'subscript' || left.type === 'subscript_expression' || left.type === 'array_access') {
+          const objNode = left.childForFieldName('value') || left.childForFieldName('object') || left.childForFieldName('array') || left.namedChild(0);
+          const keyNode = left.childForFieldName('subscript') || left.childForFieldName('index') || left.namedChild(1);
+          if (objNode && keyNode) {
+            subscriptAssignments.push({
+              objectText: objNode.text.trim(),
+              keyText: keyNode.text.trim(),
+              rhsText: right.text,
+              startLine: node.startPosition.row + 1,
+              startIndex: node.startIndex,
+              scopeId: currentScopeId,
+            });
+          }
+        }
         const { targets, isDestructuring } = extractTargets(left.text);
         if (targets.length > 0) {
           assignments.push({
@@ -417,10 +502,24 @@ function buildFromTree(content: string, filePath: string, language: string, tree
             rhsText: right.text,
             startLine: node.startPosition.row + 1,
             endLine: node.endPosition.row + 1,
+            startColumn: node.startPosition.column + 1,
+            startIndex: node.startIndex,
             scopeId: currentScopeId,
             isDestructuring,
+            isAugmented: isAug,
           });
         }
+      }
+    } else if (node.type === 'return_statement') {
+      const exprText = node.text.replace(/^return\b\s*/, '').replace(/;\s*$/, '').trim();
+      if (exprText) {
+        returns.push({
+          exprText,
+          startLine: node.startPosition.row + 1,
+          endLine: node.endPosition.row + 1,
+          startIndex: node.startIndex,
+          scopeId: currentScopeId,
+        });
       }
     }
 
@@ -435,7 +534,7 @@ function buildFromTree(content: string, filePath: string, language: string, tree
   }
 
   walk(tree.rootNode);
-  return { filePath, language, scopes, callSites, assignments };
+  return { filePath, language, scopes, callSites, assignments, returns, subscriptAssignments };
 }
 
 function extractTargets(rawLeft: string): { targets: string[]; isDestructuring: boolean } {

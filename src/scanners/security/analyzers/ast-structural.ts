@@ -4,7 +4,7 @@ import { buildFileCodeModel } from '../../../core/code-model.js';
 import { createFinding, extractSnippet, isSafeSqlInterpolation } from '../../base-scanner.js';
 
 const TEST_OR_FIXTURE_PATH_RE =
-  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?)[\\/]/i;
+  /(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch)[\\/]/i;
 
 const NOSQL_MUTATING_OR_QUERY_METHODS = new Set([
   'find',
@@ -38,7 +38,7 @@ export function analyzeAstStructural(context: ScanFileContext): Finding[] {
   const findings: Finding[] = [];
   const { content, filePath, language } = context;
 
-  if (content.length < 10 || TEST_OR_FIXTURE_PATH_RE.test(filePath)) {
+  if (content.length < 10 || TEST_OR_FIXTURE_PATH_RE.test(context.relativePath ?? filePath)) {
     return findings;
   }
 

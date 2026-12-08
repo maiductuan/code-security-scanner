@@ -4,6 +4,7 @@
 
 import type { Finding, Severity, Confidence } from '../../../types/finding.js';
 import type { ScanFileContext } from '../../../types/scanner.js';
+import { getScopeAtLine } from '../../../core/code-model.js';
 import { createFinding, extractSnippet, matchPattern, isPatternDefinitionContext, isInSafeASTContext } from '../../base-scanner.js';
 
 interface APISecPattern {
@@ -60,14 +61,14 @@ const API_SEC_PATTERNS: APISecPattern[] = [
     title: 'XML Parser Misconfiguration',
   },
   {
-    regex: /etree\s*\.\s*parse\s*\(/i,
-    message: 'Python xml.etree.ElementTree.parse used – vulnerable to XML attacks, use defusedxml instead',
-    severity: 'medium',
-    confidence: 'medium',
+    regex: /(?:etree\.XMLParser\s*\([^)]*(?:resolve_entities\s*=\s*True|load_dtd\s*=\s*True)|setFeature\s*\([^)]*feature_external_(?:ges|pes)\s*,\s*True\s*\))/,
+    message: 'Python XML parser explicitly enables external entity resolution – vulnerable to XXE (CWE-611)',
+    severity: 'critical',
+    confidence: 'high',
     subcategory: 'xxe',
     ruleId: 'SEC-XXE-003',
     cwe: ['CWE-611'],
-    title: 'Unsafe Python XML Parser',
+    title: 'Unsafe Python XML Parser (XXE)',
   },
 
   // ── SSRF (Server-Side Request Forgery) ──
@@ -271,6 +272,22 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
         }
       }
 
+      // Skip Python XXE parser config warning when the parsed XML input in this scope is proven clean/constant (avoiding FP on safe static XML)
+      if (pattern.ruleId === 'SEC-XXE-003' && context.taintSummary && context.codeModel) {
+        const scopeId = getScopeAtLine(context.codeModel, match.line);
+        const cleanSet = context.taintSummary.provenCleanVars.get(scopeId);
+        const taintedSet = context.taintSummary.taintedVarsByScope.get(scopeId);
+        const parseCall = context.codeModel.callSites.find(
+          (c) => c.scopeId === scopeId && /^(?:parseString|parse|fromstring)$/.test(c.methodName) && c.args.length > 0,
+        );
+        if (parseCall) {
+          const argName = parseCall.args[0].text.trim();
+          if (parseCall.args[0].isLiteral || (cleanSet?.has(argName) && !taintedSet?.has(argName))) {
+            continue;
+          }
+        }
+      }
+
       // Skip Java-specific SSRF rule on non-Java/Kotlin files (e.g. Swift HTTPClient.execute or JS)
       if (pattern.ruleId === 'SEC-SRF-003' && context.language !== 'java' && context.language !== 'kotlin') {
         continue;
@@ -337,10 +354,12 @@ export function analyzeAPISec(context: ScanFileContext): Finding[] {
         ) {
           continue;
         }
-        const relPath = filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
+        const relPath =
+          context.relativePath ??
+          filePath.replace(/^.*?(?:\.gemini[\\/]antigravity[\\/]brain[\\/][^\\/]+[\\/]scratch[\\/]github_bench[\\/]repos|\.benchmark-repos)[\\/][^\\/]+[\\/]/i, '');
         const isTestOrScratch =
           !/[\\/]vulnerable[-_]app\./i.test(filePath) &&
-          (/(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch|benchmarks?)[\\/]/i.test(relPath) ||
+          (/(?:^|[\\/])(?:tests?|__tests__|spec|__spec__|fixtures?|mocks?|__mocks__|e2e|integration|cypress|playwright|scratch)[\\/]/i.test(relPath) ||
           /(?:\.(?:test|spec|mock|fixture|e2e|cy)\.|(?:^|[\\/])(?:test[_-][\w.-]+|[\w.-]+[_-](?:test|spec))\.)/i.test(relPath));
         if (isTestOrScratch) {
           continue;

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { consola } from 'consola';
 import type { Finding, ScanResult, ScanSummary, Severity } from '../types/finding.js';
 import type { DeepScanConfig } from '../types/config.js';
@@ -31,6 +32,7 @@ export class ScanPipeline {
   private seenLargeFileHashes = new Set<string>();
   private discoveredLockFiles = new Set<string>();
   private projectGraph: ProjectSymbolGraph | null = null;
+  private projectProperties: Map<string, Map<string, string>> = new Map();
 
   constructor(config: DeepScanConfig) {
     this.config = config;
@@ -101,11 +103,54 @@ export class ScanPipeline {
       files.filter(f => f.isLockFile).map(f => resolve(f.path).toLowerCase()),
     );
 
-    // Step 3.5: Build lightweight cross-file symbol graph when security scanner is enabled
+    // Step 3.5: Build lightweight cross-file symbol graph & load .properties config maps when security scanner is enabled
     this.projectGraph =
       this.config.scanners.security.enabled && this.scanners.some(s => s.type === 'security')
         ? buildProjectGraph(files)
         : null;
+
+    this.projectProperties = new Map();
+    if (this.config.scanners.security.enabled && this.scanners.some(s => s.type === 'security')) {
+      const loadPropsFromPath = (propPath: string) => {
+        const propContent = readFileContent(propPath);
+        if (!propContent || propContent.length > 256_000) return;
+        const propName = basename(propPath);
+        let propMap = this.projectProperties.get(propName);
+        if (!propMap) {
+          propMap = new Map();
+          this.projectProperties.set(propName, propMap);
+        }
+        for (const rawLine of propContent.split('\n')) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+          const eqIdx = line.search(/[=:]/);
+          if (eqIdx <= 0) continue;
+          const k = line.slice(0, eqIdx).trim();
+          const v = line.slice(eqIdx + 1).trim();
+          if (k) propMap.set(k, v);
+        }
+      };
+
+      for (const f of files) {
+        if (f.path.toLowerCase().endsWith('.properties') && f.size <= 256_000) {
+          loadPropsFromPath(f.path);
+        }
+      }
+
+      // Also check standard Java/Maven/Gradle classpath resource directories (even if a .properties file is gitignored)
+      const resourceDir = resolve(targetPath, 'src', 'main', 'resources');
+      if (existsSync(resourceDir)) {
+        try {
+          for (const entry of readdirSync(resourceDir)) {
+            if (entry.toLowerCase().endsWith('.properties') && !this.projectProperties.has(entry)) {
+              loadPropsFromPath(join(resourceDir, entry));
+            }
+          }
+        } catch {
+          // ignore unreadable resource dir
+        }
+      }
+    }
 
     // Step 4: Scan files concurrently with configured worker limit
     let processed = 0;
@@ -217,6 +262,7 @@ export class ScanPipeline {
 
     const context: ScanFileContext = {
       filePath: file.path,
+      relativePath: file.relativePath,
       content,
       language: file.language,
       tree,
@@ -226,6 +272,7 @@ export class ScanPipeline {
       discoveredLockFiles: this.discoveredLockFiles,
       codeModel,
       projectGraph: this.projectGraph,
+      projectProperties: this.projectProperties,
     };
 
     const fileFindings: Finding[] = [];
