@@ -86,7 +86,7 @@ export function createInitCommand(): Command {
         if (format === 'json') {
           content = JSON.stringify(config, null, 2);
         } else {
-          content = '# SastOps Configuration\n# https://github.com/maiductuan/code-security-scanner\n\n'
+          content = '# SastOps Configuration\n# https://github.com/maiductuan/sastops\n\n'
             + yaml.dump(config, { indent: 2, lineWidth: 100, quotingType: '"' });
         }
 

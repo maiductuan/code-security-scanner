@@ -1,5 +1,5 @@
 // SastOps - Open-source SAST, secrets, lockfile CVE & OOM/operations scanner
-// https://github.com/maiductuan/code-security-scanner
+// https://github.com/maiductuan/sastops
 
 export { ScanPipeline, generateFingerprint } from './core/pipeline.js';
 export { loadBaseline, saveBaseline, applyBaseline } from './core/baseline.js';

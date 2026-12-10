@@ -206,7 +206,7 @@ export class SarifReporter extends BaseReporter {
             driver: {
               name: result.tool.name,
               version: result.tool.version,
-              informationUri: 'https://github.com/maiductuan/code-security-scanner',
+              informationUri: 'https://github.com/maiductuan/sastops',
               rules,
             },
           },

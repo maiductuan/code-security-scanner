@@ -256,7 +256,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run SastOps (SAST + Ops/OOM-Kill)
-        uses: maiductuan/code-security-scanner@v1
+        uses: maiductuan/sastops@v2.0.0
         with:
           path: '.'
           scanners: 'security,ops'
@@ -398,8 +398,8 @@ npm run evaluate
 ### Setup & Development
 
 ```bash
-git clone https://github.com/maiductuan/code-security-scanner.git
-cd code-security-scanner
+git clone https://github.com/maiductuan/sastops.git
+cd sastops
 npm install
 
 # Run from source without building (pass -- before CLI flags)
