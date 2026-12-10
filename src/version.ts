@@ -19,7 +19,7 @@ function readPackageVersion(): string {
   } catch {
     // Ignore read error and fall back to default
   }
-  return '2.0.0';
+  return '2.0.1';
 }
 
 export const SASTOPS_VERSION = readPackageVersion();

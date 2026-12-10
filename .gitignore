@@ -18,6 +18,7 @@ evaluation-summary.txt
 benchmark-summary.json
 .benchmark-repos/
 benchmarks/results/
+site-dist/
 .sastops/
 .deepscan/
 

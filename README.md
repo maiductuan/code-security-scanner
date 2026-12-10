@@ -6,6 +6,7 @@
 *Tree-sitter AST Context (5 Languages) • Pattern & Heuristic Rules (13 Languages) • SARIF v2.1.0*
 
 [![npm version](https://img.shields.io/npm/v/sastops.svg)](https://www.npmjs.com/package/sastops)
+[![Docs & AI-SEO Hub](https://img.shields.io/badge/Docs-sastops.github.io-teal)](https://maiductuan.github.io/sastops/)
 [![OWASP BenchmarkJava](https://img.shields.io/badge/OWASP%20BenchmarkJava-86.8%25%20Score%20(0%25%20FPR)-brightgreen)](https://owasp.org/www-project-benchmark/)
 [![OWASP BenchmarkPython](https://img.shields.io/badge/OWASP%20BenchmarkPython-71.1%25%20Score%20(0.8%25%20FPR)-brightgreen)](https://owasp.org/www-project-benchmark/)
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-SastOps%20Action-blue?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/deepscan-sast-secrets-cve-oom-scanner)
@@ -422,10 +423,25 @@ node dist/bin/sastops.js scan ./src
 
 ---
 
+## 🤖 Guardrail for AI Coding Agents
+
+Coding agents (**Claude Code**, **Cursor**, **GitHub Copilot**, **Codex**) frequently ship code that compiles and passes tests while introducing unpaginated `findMany()` OOM risks, missing HTTP timeouts, or injection sinks. Run SastOps as a deterministic verification gate before committing:
+
+```bash
+# Machine-readable JSON output for coding agents and CI gates
+npx sastops scan . --scanners security,ops,cve --format json --fail-on critical,high
+```
+
+See [SastOps for AI Coding Agents](https://maiductuan.github.io/sastops/ai-agents/) and [`llms.txt`](https://maiductuan.github.io/sastops/llms.txt) for agent integration templates.
+
+---
+
 ## 📚 Documentation
 
+- **[Documentation, Rule Catalog & Comparisons](https://maiductuan.github.io/sastops/)** — Interactive docs hub, all 44 rule pages, Semgrep/CodeQL/SonarQube comparisons, and `llms.txt`.
 - [Administrator Guide](./docs/admin-guide.md) — System configuration, ruleset validation, and CI/CD CLI options.
 - [Benchmark Methodology](./benchmarks/METHODOLOGY.md) — Pinned versions, OWASP scoring methodology, and architectural trade-offs.
+- [Launch & Distribution Kit](./docs/launch-kit.md) — Ready-to-post technical launch templates for Show HN, Reddit, Dev.to, and Awesome lists.
 
 ---
 

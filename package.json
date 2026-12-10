@@ -1,6 +1,6 @@
 {
   "name": "sastops",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Open-source security & code quality scanner - combines SAST, SCA/CVE, and secrets detection in a single CLI tool",
   "type": "module",
   "main": "dist/index.js",
@@ -15,6 +15,7 @@
     "benchmark": "tsx scripts/benchmark.ts",
     "benchmark:pin": "tsx scripts/benchmark.ts --pin-commits",
     "benchmark:owasp": "tsx scripts/benchmark.ts --suite=owasp-python --tools=scanner",
+    "site:build": "tsx scripts/build-site.ts",
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
