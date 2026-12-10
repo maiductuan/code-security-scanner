@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import yaml from 'js-yaml';
-import type { DeepScanConfig } from '../types/config.js';
+import type { SastOpsConfig } from '../types/config.js';
 
 /**
  * Resolve the path of a built-in resource (YAML files) across development and production
@@ -26,11 +26,11 @@ export function resolveBuiltInPath(filename: string): string {
 /**
  * Synchronously load the default configuration from YAML
  */
-function loadDefaultConfig(): DeepScanConfig {
+function loadDefaultConfig(): SastOpsConfig {
   try {
     const configPath = resolveBuiltInPath('default-config.yml');
     const content = readFileSync(configPath, 'utf-8');
-    return yaml.load(content) as DeepScanConfig;
+    return yaml.load(content) as SastOpsConfig;
   } catch (error) {
     console.error('Failed to load default configuration from YAML:', error);
     // Hard fallback config in case resource loading completely fails
@@ -58,14 +58,14 @@ function loadDefaultConfig(): DeepScanConfig {
       output: { format: 'console', verbose: false, colors: true },
       ai: { enabled: false },
       context: { projectType: 'auto', frameworks: [], sensitivePatterns: [] }
-    } as unknown as DeepScanConfig;
+    } as unknown as SastOpsConfig;
   }
 }
 
 export const DEFAULT_CONFIG = loadDefaultConfig();
 
 /** Preset configurations for common project types */
-export const PRESETS: Record<string, Partial<DeepScanConfig>> = {
+export const PRESETS: Record<string, Partial<SastOpsConfig>> = {
   'node-api': {
     languages: ['javascript', 'typescript'],
     context: {

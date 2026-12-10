@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { consola } from 'consola';
 import type { Finding, ScanResult, ScanSummary, Severity } from '../types/finding.js';
-import type { DeepScanConfig } from '../types/config.js';
+import type { SastOpsConfig } from '../types/config.js';
 import type { IScanner, DiscoveredFile, PipelineOptions, ProgressCallback, ScanFileContext } from '../types/scanner.js';
 import { discoverFiles, readFileContent } from './file-discovery.js';
 import { RuleEngine } from '../rules/rule-engine.js';
@@ -14,16 +14,16 @@ import { buildFileCodeModel } from './code-model.js';
 import { buildProjectGraph, type ProjectSymbolGraph } from './project-graph.js';
 import { filterSuppressedFindings } from './suppression.js';
 import { ScanCache } from './cache.js';
-import { DEEPSCAN_VERSION } from '../version.js';
+import { SASTOPS_VERSION } from '../version.js';
 
-/** DeepScan version */
-const VERSION = DEEPSCAN_VERSION;
+/** SastOps version */
+const VERSION = SASTOPS_VERSION;
 
 /**
  * Main scanning pipeline orchestrator
  */
 export class ScanPipeline {
-  private config: DeepScanConfig;
+  private config: SastOpsConfig;
   private scanners: IScanner[] = [];
   private ruleEngine: RuleEngine;
   private astParser: ASTParser;
@@ -34,7 +34,7 @@ export class ScanPipeline {
   private projectGraph: ProjectSymbolGraph | null = null;
   private projectProperties: Map<string, Map<string, string>> = new Map();
 
-  constructor(config: DeepScanConfig) {
+  constructor(config: SastOpsConfig) {
     this.config = config;
     this.ruleEngine = new RuleEngine(config);
     this.astParser = new ASTParser();
@@ -54,7 +54,7 @@ export class ScanPipeline {
     const startTime = Date.now();
     const { targetPath, onProgress } = options;
 
-    consola.start('DeepScan v' + VERSION);
+    consola.start('SastOps v' + VERSION);
     consola.info(`Target: ${targetPath}`);
 
     // Step 1: Initialize rule engine
@@ -446,7 +446,7 @@ export class ScanPipeline {
 
     return {
       version: VERSION,
-      tool: { name: 'DeepScan', version: VERSION },
+      tool: { name: 'SastOps', version: VERSION },
       target: targetPath,
       config: this.config.version,
       summary,

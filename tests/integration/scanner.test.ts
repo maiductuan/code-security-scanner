@@ -8,11 +8,11 @@ import { OperationsScanner } from '../../src/scanners/ops/index.js';
 import { QualityScanner } from '../../src/scanners/quality/index.js';
 import { loadConfig } from '../../src/config/loader.js';
 
-describe('DeepScan Integration Test', () => {
+describe('SastOps Integration Test', () => {
   const fixturesDir = resolve(process.cwd(), 'tests/fixtures');
 
   it('should run full scan on vulnerable-app.js and detect vulnerabilities/code smells', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'deepscan-integration-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'sastops-integration-'));
     try {
       mkdirSync(join(tmpRoot, 'src'), { recursive: true });
       copyFileSync(join(fixturesDir, 'vulnerable-app.js'), join(tmpRoot, 'src', 'vulnerable-app.js'));
@@ -20,7 +20,7 @@ describe('DeepScan Integration Test', () => {
       // Load config with security and quality enabled
       const config = await loadConfig({
         targetPath: tmpRoot,
-        configPath: resolve(fixturesDir, 'non-existent.yml'), // Bypass parent .deepscan.yml loading if any
+        configPath: resolve(fixturesDir, 'non-existent.yml'), // Bypass parent .sastops.yml loading if any
         cliOverrides: {
           cache: false,
           scanners: {

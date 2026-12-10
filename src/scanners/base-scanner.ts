@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { Finding, Severity, Confidence, ScannerType, SourceLocation, FixSuggestion } from '../types/finding.js';
 import type { IScanner, ScanFileContext } from '../types/scanner.js';
-import type { DeepScanConfig } from '../types/config.js';
+import type { SastOpsConfig } from '../types/config.js';
 import type { Rule } from '../types/rule.js';
 
 // ─── Helper Types ──────────────────────────────────────────────────────────
@@ -663,9 +663,9 @@ export abstract class BaseScanner implements IScanner {
   abstract name: string;
   abstract type: 'security' | 'quality' | 'cve' | 'ops';
 
-  protected config: DeepScanConfig | null = null;
+  protected config: SastOpsConfig | null = null;
 
-  async initialize(config: DeepScanConfig): Promise<void> {
+  async initialize(config: SastOpsConfig): Promise<void> {
     this.config = config;
   }
 

@@ -913,18 +913,19 @@ interface FalsePositiveResult {
 }
 
 async function run() {
-  console.log('Starting DeepScan Accuracy and Benchmark Evaluation...');
+  console.log('Starting SastOps Accuracy and Benchmark Evaluation...');
 
   const rawJsonPath = resolve(process.cwd(), 'evaluation-raw.json');
   const examplesDir = resolve(process.cwd(), 'examples');
 
-  // Clear stale .deepscan cache so evaluate always reflects the current scanner build
+  // Clear stale .sastops / .deepscan cache so evaluate always reflects the current scanner build
+  rmSync(resolve(examplesDir, '.sastops'), { recursive: true, force: true });
   rmSync(resolve(examplesDir, '.deepscan'), { recursive: true, force: true });
 
   // 1. Run the scanner
   console.log('Running scan on examples directory...');
   try {
-    execSync(`npx tsx src/bin/deepscan.ts scan "${examplesDir}" --format json --output "${rawJsonPath}"`, { stdio: 'inherit' });
+    execSync(`npx tsx src/bin/sastops.ts scan "${examplesDir}" --format json --output "${rawJsonPath}"`, { stdio: 'inherit' });
   } catch (err) {
     // CLI exits with code 1 if findings are found, which is expected
   }
@@ -1181,7 +1182,7 @@ function generateHtmlReport(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DeepScan Accuracy & Benchmark Report</title>
+  <title>SastOps Accuracy & Benchmark Report</title>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=Plus+Jakarta+Sans:wght@300;400;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
   <style>
     :root {
@@ -1426,7 +1427,7 @@ function generateHtmlReport(
   <div class="container">
     <header>
       <div>
-        <h1>DeepScan Accuracy & Benchmark</h1>
+        <h1>SastOps Accuracy & Benchmark</h1>
         <p>Calculated F1-Score and scanner verification analysis report</p>
       </div>
       <div class="badge-scan">

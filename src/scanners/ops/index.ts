@@ -3,7 +3,7 @@
 
 import type { Finding } from '../../types/finding.js';
 import type { IScanner, ScanFileContext } from '../../types/scanner.js';
-import type { DeepScanConfig } from '../../types/config.js';
+import type { SastOpsConfig } from '../../types/config.js';
 import { BaseScanner } from '../base-scanner.js';
 import { matchRulePattern } from '../../rules/rule-engine.js';
 
@@ -44,7 +44,7 @@ export class OperationsScanner extends BaseScanner implements IScanner {
 
   private enabledSeverities: Set<string> = new Set(['critical', 'high', 'medium', 'low']);
 
-  async initialize(config: DeepScanConfig): Promise<void> {
+  async initialize(config: SastOpsConfig): Promise<void> {
     await super.initialize(config);
 
     if (config.scanners.ops?.severity?.length) {

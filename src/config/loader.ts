@@ -2,12 +2,19 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import yaml from 'js-yaml';
 import { consola } from 'consola';
-import { DeepScanConfigSchema } from './schema.js';
+import { SastOpsConfigSchema } from './schema.js';
 import { DEFAULT_CONFIG, PRESETS } from './defaults.js';
-import type { DeepScanConfig } from '../types/config.js';
+import type { SastOpsConfig } from '../types/config.js';
 
-/** Config file names to search for (in priority order) */
+/** Config file names to search for (in priority order; legacy DeepScan filenames kept as fallback) */
 const CONFIG_FILES = [
+  '.sastops.yml',
+  '.sastops.yaml',
+  '.sastops.json',
+  '.sastops.config.js',
+  'sastops.config.yml',
+  'sastops.config.yaml',
+  'sastops.config.json',
   '.deepscan.yml',
   '.deepscan.yaml',
   '.deepscan.json',
@@ -17,6 +24,16 @@ const CONFIG_FILES = [
   'deepscan.config.json',
 ];
 
+const LEGACY_CONFIG_FILES = new Set([
+  '.deepscan.yml',
+  '.deepscan.yaml',
+  '.deepscan.json',
+  '.deepscan.config.js',
+  'deepscan.config.yml',
+  'deepscan.config.yaml',
+  'deepscan.config.json',
+]);
+
 /**
  * Load and merge configuration from multiple sources.
  * Priority: CLI args > project config file > preset > defaults
@@ -24,9 +41,9 @@ const CONFIG_FILES = [
 export async function loadConfig(options: {
   configPath?: string;
   targetPath?: string;
-  cliOverrides?: Partial<DeepScanConfig>;
+  cliOverrides?: Partial<SastOpsConfig>;
   preset?: string;
-}): Promise<DeepScanConfig> {
+}): Promise<SastOpsConfig> {
   const { configPath, targetPath, cliOverrides, preset } = options;
 
   // Step 1: Start with defaults
@@ -69,9 +86,9 @@ export async function loadConfig(options: {
   config = resolveEnvVars(config);
 
   // Step 6: Validate with Zod
-  const validated = DeepScanConfigSchema.parse(config);
+  const validated = SastOpsConfigSchema.parse(config);
 
-  return validated as DeepScanConfig;
+  return validated as SastOpsConfig;
 }
 
 /**
@@ -95,6 +112,10 @@ async function loadProjectConfig(
   const configPath = findConfigFile(searchDir);
 
   if (configPath) {
+    const fileName = configPath.split(/[\\/]/).pop() ?? '';
+    if (LEGACY_CONFIG_FILES.has(fileName)) {
+      consola.warn(`Loaded legacy DeepScan config (${fileName}). Please rename it to .sastops.yml.`);
+    }
     return parseConfigFile(configPath);
   }
 

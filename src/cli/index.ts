@@ -3,19 +3,19 @@ import { createScanCommand } from './commands/scan.js';
 import { createInitCommand } from './commands/init.js';
 import { createRulesCommand } from './commands/rules.js';
 import { createReportCommand } from './commands/report.js';
-import { DEEPSCAN_VERSION } from '../version.js';
+import { SASTOPS_VERSION } from '../version.js';
 
-const VERSION = DEEPSCAN_VERSION;
+const VERSION = SASTOPS_VERSION;
 
 /**
- * Create the DeepScan CLI application
+ * Create the SastOps CLI application
  */
 export function createCLI(): Command {
   const program = new Command();
 
   program
-    .name('deepscan')
-    .description('🔍 DeepScan - Open-source security & code quality scanner')
+    .name('sastops')
+    .description('SastOps - Open-source SAST, secrets, lockfile CVE & OOM/ops scanner')
     .version(VERSION, '-v, --version', 'Display version number')
     .option('--config <path>', 'Path to configuration file')
     .option('--verbose', 'Enable verbose output')

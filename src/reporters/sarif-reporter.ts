@@ -206,7 +206,7 @@ export class SarifReporter extends BaseReporter {
             driver: {
               name: result.tool.name,
               version: result.tool.version,
-              informationUri: 'https://github.com/deepscan/deepscan',
+              informationUri: 'https://github.com/maiductuan/code-security-scanner',
               rules,
             },
           },
@@ -312,7 +312,7 @@ export class SarifReporter extends BaseReporter {
         },
       ],
       fingerprints: {
-        'deepscan/v1': f.metadata.fingerprint,
+        'sastops/v1': f.metadata.fingerprint,
       },
       properties: {
         confidence: f.confidence,

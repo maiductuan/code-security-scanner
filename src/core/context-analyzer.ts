@@ -4,7 +4,6 @@ import type { CodeContext } from '../types/finding.js';
 /**
  * Context Analyzer - Detects business logic context in code to improve scan accuracy
  *
- * This is a unique feature of DeepScan that no other tool provides.
  * By understanding WHAT the code does (auth, payment, data handling),
  * we can apply more targeted rules and reduce false positives.
  */

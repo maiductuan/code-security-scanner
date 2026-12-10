@@ -7,13 +7,13 @@ import { analyzeDbOps } from '../../src/scanners/ops/analyzers/db-ops.js';
 import { OperationsScanner } from '../../src/scanners/ops/index.js';
 import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import type { ScanFileContext } from '../../src/types/scanner.js';
-import type { DeepScanConfig } from '../../src/types/config.js';
+import type { SastOpsConfig } from '../../src/types/config.js';
 
 function makeContext(
   content: string,
   filePath: string,
   language: string,
-  config: DeepScanConfig = DEFAULT_CONFIG,
+  config: SastOpsConfig = DEFAULT_CONFIG,
 ): ScanFileContext {
   return {
     filePath,
@@ -354,7 +354,7 @@ app.get('/export', async (req, res) => {
 
   describe('OperationsScanner Orchestration', () => {
     it('should filter findings by severity and respect rules.exclude', async () => {
-      const config: DeepScanConfig = {
+      const config: SastOpsConfig = {
         ...DEFAULT_CONFIG,
         scanners: {
           ...DEFAULT_CONFIG.scanners,

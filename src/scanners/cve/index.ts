@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import type { Finding, Severity } from '../../types/finding.js';
 import type { ScanFileContext, IScanner } from '../../types/scanner.js';
-import type { DeepScanConfig } from '../../types/config.js';
+import type { SastOpsConfig } from '../../types/config.js';
 import { parseDependencies, findCoveringLockfile, type DependencyInfo } from './parsers/package-parser.js';
 import { queryVulnerabilities, type VulnerabilityMatch } from './vulnerability-db.js';
 import { createHash } from 'node:crypto';
@@ -15,9 +15,9 @@ import { createHash } from 'node:crypto';
 export class CVEScanner implements IScanner {
   name = 'CVEScanner';
   type = 'cve' as const;
-  private config!: DeepScanConfig;
+  private config!: SastOpsConfig;
 
-  async initialize(config: DeepScanConfig): Promise<void> {
+  async initialize(config: SastOpsConfig): Promise<void> {
     this.config = config;
   }
 

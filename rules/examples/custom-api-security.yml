@@ -1,5 +1,5 @@
 # Custom Rule: API Security
-# Place this file in your custom rules directory and reference it in .deepscan.yml
+# Place this file in your custom rules directory and reference it in .sastops.yml
 
 rules:
   - id: custom/no-cors-wildcard

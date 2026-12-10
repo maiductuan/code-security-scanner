@@ -8,7 +8,7 @@ import { getReporter } from '../../reporters/index.js';
 
 /**
  * Create the 'report' command
- * Usage: deepscan report convert <input> --to <format> --output <file>
+ * Usage: sastops report convert <input> --to <format> --output <file>
  */
 export function createReportCommand(): Command {
   const report = new Command('report');

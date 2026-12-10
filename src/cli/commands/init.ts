@@ -7,13 +7,13 @@ import { DEFAULT_CONFIG } from '../../config/defaults.js';
 
 /**
  * Create the 'init' command
- * Usage: deepscan init
+ * Usage: sastops init
  */
 export function createInitCommand(): Command {
   const init = new Command('init');
 
   init
-    .description('Initialize a .deepscan.yml configuration file in the current directory')
+    .description('Initialize a .sastops.yml configuration file in the current directory')
     .option('--preset <name>', 'Use a preset: node-api, python-web, java-spring, minimal')
     .option('--format <format>', 'Config file format: yml, json', 'yml')
     .action(async (options: Record<string, string | undefined>) => {
@@ -79,20 +79,20 @@ export function createInitCommand(): Command {
         };
 
         const format = options.format || 'yml';
-        const fileName = format === 'json' ? '.deepscan.json' : '.deepscan.yml';
+        const fileName = format === 'json' ? '.sastops.json' : '.sastops.yml';
         const filePath = resolve(process.cwd(), fileName);
 
         let content: string;
         if (format === 'json') {
           content = JSON.stringify(config, null, 2);
         } else {
-          content = '# DeepScan Configuration\n# https://github.com/deepscan/deepscan-cli\n\n'
+          content = '# SastOps Configuration\n# https://github.com/maiductuan/code-security-scanner\n\n'
             + yaml.dump(config, { indent: 2, lineWidth: 100, quotingType: '"' });
         }
 
         writeFileSync(filePath, content, 'utf-8');
         consola.success(`Created ${fileName}`);
-        consola.info('Customize the configuration and run: deepscan scan');
+        consola.info('Customize the configuration and run: sastops scan');
       } catch (error) {
         consola.error('Init failed:', error);
         process.exitCode = 1;

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { consola } from 'consola';
 import type { Finding } from '../types/finding.js';
-import { DEEPSCAN_VERSION } from '../version.js';
+import { SASTOPS_VERSION } from '../version.js';
 
 interface CacheEntry {
   hash: string;
@@ -29,9 +29,9 @@ export class ScanCache {
     this.rulesHash = rulesHash;
     this.cachePath = customLocation
       ? resolve(customLocation)
-      : resolve(targetDir, '.deepscan', 'cache.json');
+      : resolve(targetDir, '.sastops', 'cache.json');
     this.data = {
-      version: DEEPSCAN_VERSION,
+      version: SASTOPS_VERSION,
       rulesHash: this.rulesHash,
       entries: {},
     };
@@ -59,7 +59,7 @@ export class ScanCache {
         if (this.rulesHash && parsed.rulesHash !== this.rulesHash) {
           consola.debug('Rules changed - invalidating scan cache');
           this.data = {
-            version: '1.2.0',
+            version: SASTOPS_VERSION,
             rulesHash: this.rulesHash,
             entries: {},
           };
@@ -73,7 +73,7 @@ export class ScanCache {
     } catch (error) {
       consola.debug('Failed to load scan cache, initializing empty cache:', error);
       this.data = {
-        version: '1.2.0',
+        version: SASTOPS_VERSION,
         rulesHash: this.rulesHash,
         entries: {},
       };

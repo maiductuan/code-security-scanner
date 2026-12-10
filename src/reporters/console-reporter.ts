@@ -104,7 +104,7 @@ export class ConsoleReporter extends BaseReporter {
 
   private renderHeader(result: ScanResult): string {
     const divider = chalk.dim(SYM.line.repeat(60));
-    const title = chalk.bold.cyan('  ⬡  DeepScan Security Report');
+    const title = chalk.bold.cyan('  ⬡  SastOps Security & Ops Report');
     const target = chalk.dim(`  Target: ${result.target}`);
     const timestamp = chalk.dim(`  Time:   ${result.summary.timestamp}`);
     return [divider, title, target, timestamp, divider].join('\n');

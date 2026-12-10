@@ -1,5 +1,5 @@
-# DeepScan Configuration
-# https://github.com/deepscan/deepscan-cli
+# SastOps Configuration
+# https://github.com/maiductuan/code-security-scanner
 
 version: "1.0"
 
@@ -34,7 +34,7 @@ ai:
   provider: openai
   model: gemini-2.5-flash
   # apiKey: "${GEMINI_API_KEY}"
- 
+
 rules:
   include:
     - "*"

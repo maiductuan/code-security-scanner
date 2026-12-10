@@ -1,6 +1,6 @@
 import type { Finding } from '../../types/finding.js';
 import type { ScanFileContext, IScanner } from '../../types/scanner.js';
-import type { DeepScanConfig } from '../../types/config.js';
+import type { SastOpsConfig } from '../../types/config.js';
 import { analyzeComplexity } from './analyzers/complexity.js';
 import { analyzeCodeSmells } from './analyzers/code-smells.js';
 import { analyzeDuplication } from './analyzers/duplication.js';
@@ -18,9 +18,9 @@ import { analyzeMetrics } from './analyzers/metrics.js';
 export class QualityScanner implements IScanner {
   name = 'QualityScanner';
   type = 'quality' as const;
-  private config!: DeepScanConfig;
+  private config!: SastOpsConfig;
 
-  async initialize(config: DeepScanConfig): Promise<void> {
+  async initialize(config: SastOpsConfig): Promise<void> {
     this.config = config;
   }
 

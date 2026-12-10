@@ -1,0 +1,108 @@
+name: Reproducible Benchmark Suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Benchmark suite to execute
+        required: true
+        default: owasp-python
+        type: choice
+        options:
+          - owasp-python
+          - owasp-java
+          - repos
+          - all
+      languages:
+        description: Comma-separated language filter for repos suite (empty = all 13)
+        required: false
+        default: python,javascript,typescript,go
+        type: string
+      run_codeql:
+        description: Install pinned CodeQL CLI bundle and run security-extended comparison
+        required: false
+        default: true
+        type: boolean
+      run_semgrep:
+        description: Run pinned Semgrep Docker container
+        required: false
+        default: true
+        type: boolean
+      run_trivy:
+        description: Run pinned Trivy Docker container
+        required: false
+        default: true
+        type: boolean
+      run_gitleaks:
+        description: Run pinned Gitleaks Docker container
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CODEQL_BUNDLE_TAG: codeql-bundle-v2.20.4
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies & build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install pinned CodeQL CLI bundle
+        if: ${{ inputs.run_codeql }}
+        run: |
+          curl -sSL "https://github.com/github/codeql-action/releases/download/${CODEQL_BUNDLE_TAG}/codeql-bundle-linux64.tar.gz" -o /tmp/codeql-bundle.tar.gz
+          tar -xzf /tmp/codeql-bundle.tar.gz -C /opt
+          echo "/opt/codeql" >> "$GITHUB_PATH"
+          /opt/codeql/codeql version
+
+      - name: Run reproducible benchmark
+        env:
+          SUITE: ${{ inputs.suite }}
+          LANGUAGES: ${{ inputs.languages }}
+          RUN_CODEQL: ${{ inputs.run_codeql }}
+          RUN_SEMGREP: ${{ inputs.run_semgrep }}
+          RUN_TRIVY: ${{ inputs.run_trivy }}
+          RUN_GITLEAKS: ${{ inputs.run_gitleaks }}
+        run: |
+          TOOLS="scanner"
+          if [ "$RUN_SEMGREP" = "true" ]; then TOOLS="${TOOLS},semgrep"; fi
+          if [ "$RUN_CODEQL" = "true" ]; then TOOLS="${TOOLS},codeql"; fi
+          if [ "$RUN_TRIVY" = "true" ]; then TOOLS="${TOOLS},trivy"; fi
+          if [ "$RUN_GITLEAKS" = "true" ]; then TOOLS="${TOOLS},gitleaks"; fi
+
+          ARGS="--suite=${SUITE} --tools=${TOOLS} --output-dir=benchmarks/results/latest"
+          if [ -n "$LANGUAGES" ] && [ "$SUITE" != "owasp-python" ] && [ "$SUITE" != "owasp-java" ]; then
+            ARGS="${ARGS} --lang=${LANGUAGES}"
+          fi
+
+          npx tsx scripts/benchmark.ts ${ARGS}
+
+      - name: Publish benchmark summary to step summary
+        if: always()
+        run: |
+          if [ -f benchmarks/results/latest/REPORT.md ]; then
+            cat benchmarks/results/latest/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload raw SARIF & JSON benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results-${{ inputs.suite }}
+          path: benchmarks/results/latest/
+          retention-days: 90

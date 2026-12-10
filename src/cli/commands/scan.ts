@@ -13,7 +13,7 @@ import type { OutputFormat } from '../../types/config.js';
 
 /**
  * Create the 'scan' command
- * Usage: deepscan scan [path] [options]
+ * Usage: sastops scan [path] [options]
  */
 export function createScanCommand(): Command {
   const scan = new Command('scan');
@@ -273,6 +273,7 @@ export function createScanCommand(): Command {
               if (
                 norm.includes('node_modules') ||
                 norm.includes('.git') ||
+                norm.includes('.sastops') ||
                 norm.includes('.deepscan') ||
                 norm.endsWith('.tmp') ||
                 norm.endsWith('.log')

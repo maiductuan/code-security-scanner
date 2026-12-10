@@ -17,5 +17,5 @@ COPY rules/built-in/default-config.yml rules/built-in/security.yml rules/built-i
 COPY LICENSE NOTICE README.md ./
 RUN chown -R node:node /app
 USER node
-ENTRYPOINT ["node", "/app/dist/bin/deepscan.js"]
+ENTRYPOINT ["node", "/app/dist/bin/sastops.js"]
 CMD ["--help"]

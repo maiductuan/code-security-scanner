@@ -33,7 +33,7 @@ const LANGUAGE_GRAMMAR_MAP: Record<string, string> = {
 };
 
 /** Cache directory for downloaded grammars */
-const GRAMMAR_CACHE_DIR = resolve('node_modules', '.cache', 'deepscan', 'grammars');
+const GRAMMAR_CACHE_DIR = resolve('node_modules', '.cache', 'sastops', 'grammars');
 
 /**
  * AST Parser manager using web-tree-sitter.

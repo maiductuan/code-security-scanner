@@ -1,7 +1,7 @@
-- id: deepscan
-  name: DeepScan
-  description: Fast static security & code quality scanner (SAST, SCA, Secrets)
-  entry: npx deepscan-cli scan --incremental
+- id: sastops
+  name: SastOps
+  description: Fast static security, secrets, lockfile CVE & OOM/operations scanner
+  entry: npx sastops scan --incremental
   language: node
   types: [text]
   stages: [pre-commit]

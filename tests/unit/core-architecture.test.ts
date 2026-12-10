@@ -151,7 +151,7 @@ export function safeReview(req, res) {
   });
 
   it('should trace cross-file JS/TS helper sinks and PHP cross-file includes via ProjectSymbolGraph and ScanPipeline', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'deepscan-archv2-'));
+    const root = mkdtempSync(join(tmpdir(), 'sastops-archv2-'));
     try {
       mkdirSync(join(root, 'routes'), { recursive: true });
       mkdirSync(join(root, 'helpers'), { recursive: true });

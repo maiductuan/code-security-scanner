@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-/** Zod schema for validating DeepScan configuration files */
+/** Zod schema for validating SastOps configuration files */
 
 const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 const OutputFormatSchema = z.enum(['json', 'csv', 'html', 'sarif', 'console']);
@@ -81,7 +81,7 @@ const ContextSchema = z.object({
 }).prefault({});
 
 /** Main configuration schema */
-export const DeepScanConfigSchema = z.object({
+export const SastOpsConfigSchema = z.object({
   version: z.string().default('1.0'),
   scanners: ScannersSchema,
   rules: RulesSchema,
@@ -98,6 +98,9 @@ export const DeepScanConfigSchema = z.object({
   failOn: z.array(SeveritySchema).optional(),
   watch: z.boolean().default(false),
 });
+
+/** @deprecated Use SastOpsConfigSchema */
+export const DeepScanConfigSchema = SastOpsConfigSchema;
 
 /** Rule YAML schema validation */
 const RulePatternSchema = z.object({
@@ -146,5 +149,5 @@ export const RuleFileSchema = z.object({
   rules: z.array(RuleSchema),
 });
 
-export type ValidatedConfig = z.infer<typeof DeepScanConfigSchema>;
+export type ValidatedConfig = z.infer<typeof SastOpsConfigSchema>;
 export type ValidatedRule = z.infer<typeof RuleSchema>;

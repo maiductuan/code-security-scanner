@@ -1,18 +1,20 @@
 {
-  "name": "deepscan-cli",
-  "version": "1.4.0",
+  "name": "sastops",
+  "version": "2.0.0",
   "description": "Open-source security & code quality scanner - combines SAST, SCA/CVE, and secrets detection in a single CLI tool",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "deepscan": "dist/bin/deepscan.js"
+    "sastops": "dist/bin/sastops.js"
   },
   "scripts": {
-    "dev": "tsx src/bin/deepscan.ts",
+    "dev": "tsx src/bin/sastops.ts",
     "rules:update": "tsx scripts/update-rules.ts",
     "evaluate": "tsx scripts/evaluate.ts",
     "benchmark": "tsx scripts/benchmark.ts",
+    "benchmark:pin": "tsx scripts/benchmark.ts --pin-commits",
+    "benchmark:owasp": "tsx scripts/benchmark.ts --suite=owasp-python --tools=scanner",
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -38,7 +40,9 @@
     "github-action",
     "code-quality",
     "vulnerability",
-    "deepscan",
+    "sastops",
+    "sast-ops",
+    "reliability",
     "semgrep-alternative",
     "sonarqube-alternative"
   ],

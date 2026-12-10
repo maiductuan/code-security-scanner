@@ -17,5 +17,7 @@ evaluation-raw.json
 evaluation-summary.txt
 benchmark-summary.json
 .benchmark-repos/
+benchmarks/results/
+.sastops/
 .deepscan/
 

@@ -4,7 +4,7 @@ import yaml from 'js-yaml';
 import { consola } from 'consola';
 import { RuleFileSchema } from '../config/schema.js';
 import type { Rule, RuleFile } from '../types/rule.js';
-import type { DeepScanConfig } from '../types/config.js';
+import type { SastOpsConfig } from '../types/config.js';
 import { resolveBuiltInPath } from '../config/defaults.js';
 
 /**
@@ -12,9 +12,9 @@ import { resolveBuiltInPath } from '../config/defaults.js';
  */
 export class RuleEngine {
   private rules: Map<string, Rule> = new Map();
-  private config: DeepScanConfig;
+  private config: SastOpsConfig;
 
-  constructor(config: DeepScanConfig) {
+  constructor(config: SastOpsConfig) {
     this.config = config;
   }
 
@@ -115,7 +115,13 @@ export class RuleEngine {
       if (stat.isDirectory()) {
         const files = readdirSync(rulesPath);
         for (const file of files) {
-          if (file === 'default-config.yml' || file === '.deepscan.yml' || file === '.deepscan.yaml') {
+          if (
+            file === 'default-config.yml' ||
+            file === '.sastops.yml' ||
+            file === '.sastops.yaml' ||
+            file === '.deepscan.yml' ||
+            file === '.deepscan.yaml'
+          ) {
             continue;
           }
           if (file.endsWith('.yml') || file.endsWith('.yaml')) {

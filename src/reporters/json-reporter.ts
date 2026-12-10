@@ -20,7 +20,7 @@ export class JsonReporter extends BaseReporter {
     // Construct an enriched output envelope so downstream consumers get
     // explicit schema hints alongside the raw scan data.
     const output = {
-      $schema: 'https://deepscan.dev/schemas/scan-result-v1.json',
+      $schema: 'https://sastops.dev/schemas/scan-result-v1.json',
       ...result,
       generatedAt: new Date().toISOString(),
     };

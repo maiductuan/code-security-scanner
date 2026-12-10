@@ -75,8 +75,8 @@ export interface PathsConfig {
   exclude: string[];
 }
 
-/** Complete DeepScan configuration */
-export interface DeepScanConfig {
+/** Complete SastOps configuration */
+export interface SastOpsConfig {
   version: string;
   scanners: {
     security: SecurityScannerConfig;
@@ -98,4 +98,7 @@ export interface DeepScanConfig {
   failOn?: Severity[];
   watch?: boolean;
 }
+
+/** @deprecated Use SastOpsConfig */
+export type DeepScanConfig = SastOpsConfig;
 

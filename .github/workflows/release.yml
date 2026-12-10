@@ -85,7 +85,7 @@ jobs:
             gh release upload "$TAG" "$TGZ" --clobber
           else
             gh release create "$TAG" "$TGZ" \
-              --title "DeepScan $TAG" \
+              --title "SastOps $TAG" \
               --generate-notes
           fi
 
@@ -96,20 +96,20 @@ jobs:
           registry-url: 'https://npm.pkg.github.com'
           scope: '@${{ github.repository_owner }}'
 
-      - name: Publish to GitHub Packages (@maiductuan/deepscan-cli)
+      - name: Publish to GitHub Packages (@maiductuan/sastops)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           VER="${{ steps.version.outputs.version }}"
-          PKG_NAME="@${OWNER}/deepscan-cli"
+          PKG_NAME="@${OWNER}/sastops"
 
           node -e '
             const fs = require("fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const owner = process.env.GITHUB_REPOSITORY_OWNER.toLowerCase();
             const repo = process.env.GITHUB_REPOSITORY;
-            pkg.name = `@${owner}/deepscan-cli`;
+            pkg.name = `@${owner}/sastops`;
             pkg.repository = {
               type: "git",
               url: `git+https://github.com/${repo}.git`
@@ -136,7 +136,7 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Publish to npmjs.com (deepscan-cli) if NPM_TOKEN is set
+      - name: Publish to npmjs.com (sastops) if NPM_TOKEN is set
         if: ${{ env.NPM_TOKEN != '' }}
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -146,12 +146,12 @@ jobs:
           node -e '
             const fs = require("fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.name = "deepscan-cli";
+            pkg.name = "sastops";
             delete pkg.publishConfig;
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          if npm view "deepscan-cli@${VER}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-            echo "Package deepscan-cli@${VER} is already published on npmjs.com. Skipping."
+          if npm view "sastops@${VER}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "Package sastops@${VER} is already published on npmjs.com. Skipping."
           else
             npm publish --access public --ignore-scripts
           fi

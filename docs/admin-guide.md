@@ -1,15 +1,15 @@
-# DeepScan Administrator Guide
+# SastOps Administrator Guide
 
-This guide is intended for administrators managing rule deployments, system-wide configurations, and automated ruleset updates for DeepScan.
+This guide is intended for administrators managing rule deployments, system-wide configurations, and automated ruleset updates for SastOps.
 
 ---
 
 ## 📋 Rule Management
 
-DeepScan uses a flexible, YAML-based rule architecture. Rules can be either **built-in** or **custom**.
+SastOps uses a flexible, YAML-based rule architecture. Rules can be either **built-in** or **custom**.
 
 ### 1. Built-in Rules
-Built-in rules are authored directly for DeepScan and stored under the `rules/built-in/` directory:
+Built-in rules are authored directly for SastOps and stored under the `rules/built-in/` directory:
 - `rules/built-in/security.yml` — Security rules (injection, XSS, secrets, auth, crypto, file-ops, API security)
 - `rules/built-in/operations.yml` — Operational & OOM-kill reliability rules (unbounded queries, buffering, timeouts, leaks, N+1, blocking I/O, ReDoS)
 - `rules/built-in/quality.yml` — Code quality rules
@@ -30,10 +30,10 @@ This command validates:
 
 ## ⚙️ System Configuration
 
-Administrators can enforce scan behavior using a global or project-specific `.deepscan.yml` file.
+Administrators can enforce scan behavior using a global or project-specific `.sastops.yml` file (legacy `.deepscan.yml` files are also loaded automatically with a deprecation warning).
 
 ### Customizing Scanner Behavior
-Place a `.deepscan.yml` file in the root of scanning targets. Below is a production configuration template:
+Place a `.sastops.yml` file in the root of scanning targets. Below is a production configuration template:
 
 ```yaml
 version: "1.0"
@@ -61,7 +61,7 @@ rules:
     - quality/console-log
   # Point to custom admin rules directories
   custom:
-    - /var/deepscan/custom-rules/*.yml
+    - /var/sastops/custom-rules/*.yml
 
 paths:
   exclude:
@@ -74,21 +74,21 @@ paths:
 
 ## 🚀 Deployment & Rule Distribution
 
-DeepScan resolves built-in rules relative to its execution directory:
-- When package is globally installed via `npm install -g deepscan-cli`, built-in rules are stored inside the npm package's `rules/` folder.
-- If you deploy deepscan across a server or CI runner:
+SastOps resolves built-in rules relative to its execution directory:
+- When the package is globally installed via `npm install -g sastops`, built-in rules are stored inside the npm package's `rules/` folder.
+- If you deploy `sastops` across a server or CI runner:
   - Copy the `rules/` directory alongside the built files.
-  - Or specify custom rule directories using the `--rules` flag or the `.deepscan.yml` config file.
+  - Or specify custom rule directories using the `--rules` flag or the `.sastops.yml` config file.
 
 ---
 
 ## 💻 CLI Option Reference (Admin & CI/CD focus)
 
-DeepScan CLI provides specific optimization flags to customize scans, select scanner subsets, and control exit behaviors. These are crucial for configuring automated jobs in CI/CD pipelines (GitHub Actions, GitLab CI, Jenkins).
+SastOps CLI provides specific optimization flags to customize scans, select scanner subsets, and control exit behaviors. These are crucial for configuring automated jobs in CI/CD pipelines (GitHub Actions, GitLab CI, Jenkins).
 
 ### 1. Engine Subset Selection
 
-By default, DeepScan executes **security** and **ops** engines (and can include **quality** and **cve**). If your pipeline only cares about a specific check, use the subset flags:
+By default, SastOps executes **security** and **ops** engines (and can include **quality** and **cve**). If your pipeline only cares about a specific check, use the subset flags:
 
 - `--security`: Run **only** the static application security testing (SAST) and secrets scan engines.
 - `--ops`: Run **only** the operational & OOM-kill reliability scanner.
@@ -99,10 +99,10 @@ By default, DeepScan executes **security** and **ops** engines (and can include 
 You can combine subsets by passing multiple flags or using the `-s` / `--scanners` option:
 ```bash
 # Run security and CVE scans only (skip quality code smells)
-deepscan scan ./src --security --cve
+sastops scan ./src --security --cve
 
 # Equivalent syntax using the --scanners option
-deepscan scan ./src --scanners security,cve
+sastops scan ./src --scanners security,cve
 ```
 
 > [!TIP]
@@ -115,19 +115,19 @@ For automation integration, controlling when the CLI exits with a non-zero code 
 - **Exit Code 1**: Returned when findings are found that match your severity thresholds.
 - **Exit Code 0**: Returned when no findings are found, or when errors/findings do not meet threshold limits.
 
-You can configure thresholds in `.deepscan.yml` under `failOnSeverity` (for CVE) or global CLI options:
+You can configure thresholds in `.sastops.yml` under `failOnSeverity` (for CVE) or global CLI options:
 ```bash
 # Fail only if critical or high level security bugs are found
-deepscan scan ./src --severity critical,high
+sastops scan ./src --severity critical,high
 ```
 
 ### 3. JIT Compilation vs Built Bundle Execution in CI
 
-When running DeepScan in automated environments:
-- **Production Execution (Recommended)**: Build the package first and invoke the compiled JS. This avoids the TS compilation overhead.
+When running SastOps in automated environments:
+- **Production Execution (Recommended)**: Build the package first and invoke the compiled JS. This avoids TS compilation overhead.
   ```bash
   npm run build
-  node dist/bin/deepscan.js scan ./src --security
+  node dist/bin/sastops.js scan ./src --security
   ```
 - **Development / JIT Execution**: If debugging or testing changes to custom rules/analyzers:
   ```bash

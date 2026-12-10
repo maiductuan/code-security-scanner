@@ -1,4 +1,4 @@
-name: 'DeepScan SAST, Secrets, CVE & OOM Scanner'
+name: 'SastOps SAST, Secrets, CVE & OOM Scanner'
 author: 'Mai Đức Tuấn'
 description: 'Open-source SAST, secrets, CVE & OOM-kill/operations scanner for 13 languages with SARIF for GitHub Code Scanning'
 
@@ -30,7 +30,7 @@ inputs:
   output:
     description: 'Output file path for the generated report'
     required: false
-    default: 'deepscan-results.sarif'
+    default: 'sastops-results.sarif'
   upload-sarif:
     description: 'Upload SARIF report to GitHub Code Scanning (Security tab)'
     required: false
@@ -38,7 +38,7 @@ inputs:
   sarif-category:
     description: 'Category identifier for uploaded SARIF results'
     required: false
-    default: 'deepscan'
+    default: 'sastops'
   deep:
     description: 'Enable deep taint tracking and semantic analysis'
     required: false
@@ -48,7 +48,7 @@ inputs:
     required: false
     default: 'false'
   config:
-    description: 'Optional path to a .deepscan.yml configuration file'
+    description: 'Optional path to a .sastops.yml configuration file'
     required: false
     default: ''
   rules:
@@ -64,16 +64,16 @@ inputs:
     required: false
     default: ''
   node-version:
-    description: 'Node.js version to use for running DeepScan'
+    description: 'Node.js version to use for running SastOps'
     required: false
     default: '22'
 
 outputs:
   report-path:
-    description: 'Path to the generated DeepScan report file'
+    description: 'Path to the generated SastOps report file'
     value: ${{ steps.scan.outputs.report-path }}
   exit-code:
-    description: 'Exit code returned by the DeepScan CLI'
+    description: 'Exit code returned by the SastOps CLI'
     value: ${{ steps.scan.outputs.exit-code }}
   findings-count:
     description: 'Total number of findings detected'
@@ -87,7 +87,7 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
-    - name: Install & Build DeepScan
+    - name: Install & Build SastOps
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -95,11 +95,11 @@ runs:
         if [ ! -d "$ACTION_PATH/node_modules" ]; then
           npm --prefix "$ACTION_PATH" ci --no-audit --no-fund
         fi
-        if [ ! -f "$ACTION_PATH/dist/bin/deepscan.js" ]; then
+        if [ ! -f "$ACTION_PATH/dist/bin/sastops.js" ]; then
           npm --prefix "$ACTION_PATH" run build
         fi
 
-    - name: Run DeepScan
+    - name: Run SastOps
       id: scan
       shell: bash
       env:
@@ -151,7 +151,7 @@ runs:
         fi
 
         set +e
-        node "$ACTION_PATH/dist/bin/deepscan.js" "${ARGS[@]}"
+        node "$ACTION_PATH/dist/bin/sastops.js" "${ARGS[@]}"
         SCAN_EXIT=$?
         set -e
 
@@ -183,7 +183,7 @@ runs:
         echo "findings-count=${FINDINGS_COUNT}" >> "$GITHUB_OUTPUT"
 
         {
-          echo "## DeepScan Scan Summary"
+          echo "## SastOps Scan Summary"
           echo ""
           echo "| Setting | Value |"
           echo "| :--- | :--- |"

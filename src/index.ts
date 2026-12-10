@@ -1,10 +1,10 @@
-// DeepScan - Open-source security & code quality scanner
-// https://github.com/deepscan/deepscan-cli
+// SastOps - Open-source SAST, secrets, lockfile CVE & OOM/operations scanner
+// https://github.com/maiductuan/code-security-scanner
 
 export { ScanPipeline, generateFingerprint } from './core/pipeline.js';
 export { loadBaseline, saveBaseline, applyBaseline } from './core/baseline.js';
 export type { BaselineFile } from './core/baseline.js';
-export { DEEPSCAN_VERSION } from './version.js';
+export { SASTOPS_VERSION, DEEPSCAN_VERSION } from './version.js';
 export { loadConfig } from './config/loader.js';
 export { RuleEngine } from './rules/rule-engine.js';
 export { getReporter } from './reporters/index.js';
@@ -34,6 +34,7 @@ export type {
 } from './types/rule.js';
 
 export type {
+  SastOpsConfig,
   DeepScanConfig,
   OutputFormat,
 } from './types/config.js';

@@ -3,12 +3,12 @@ import { consola } from 'consola';
 import chalk from 'chalk';
 import { RuleEngine } from '../../rules/rule-engine.js';
 import { DEFAULT_CONFIG } from '../../config/defaults.js';
-import type { DeepScanConfig } from '../../types/config.js';
+import type { SastOpsConfig } from '../../types/config.js';
 import { RULE_CATEGORIES } from '../../types/rule.js';
 
 /**
  * Create the 'rules' command group
- * Usage: deepscan rules list|info
+ * Usage: sastops rules list|info
  */
 export function createRulesCommand(): Command {
   const rules = new Command('rules');
@@ -24,7 +24,7 @@ export function createRulesCommand(): Command {
     .option('--scanner <type>', 'Filter by scanner type (security, ops, quality)')
     .action(async (options: Record<string, string | undefined>) => {
       try {
-        const ruleEngine = new RuleEngine(DEFAULT_CONFIG as DeepScanConfig);
+        const ruleEngine = new RuleEngine(DEFAULT_CONFIG as SastOpsConfig);
         await ruleEngine.initialize();
 
         let allRules = ruleEngine.getAllRules();
@@ -54,7 +54,7 @@ export function createRulesCommand(): Command {
         }
 
         // Display results
-        console.log(chalk.bold(`\n📋 DeepScan Rules (${allRules.length} rules)\n`));
+        console.log(chalk.bold(`\n📋 SastOps Rules (${allRules.length} rules)\n`));
 
         const severityColors: Record<string, (s: string) => string> = {
           critical: chalk.bgRed.white,
@@ -84,7 +84,7 @@ export function createRulesCommand(): Command {
     .description('Show detailed information about a specific rule')
     .action(async (ruleId: string) => {
       try {
-        const ruleEngine = new RuleEngine(DEFAULT_CONFIG as DeepScanConfig);
+        const ruleEngine = new RuleEngine(DEFAULT_CONFIG as SastOpsConfig);
         await ruleEngine.initialize();
 
         const rule = ruleEngine.getRule(ruleId);

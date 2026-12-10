@@ -214,9 +214,10 @@ export async function discoverFiles(
     // If file/directory doesn't exist, proceed to globbing which will handle/log
   }
 
-  // Load .gitignore and .deepscanignore
+  // Load .gitignore, .sastopsignore, and legacy .deepscanignore
   const ig = ignore();
   loadIgnoreFile(absoluteTarget, '.gitignore', ig);
+  loadIgnoreFile(absoluteTarget, '.sastopsignore', ig);
   loadIgnoreFile(absoluteTarget, '.deepscanignore', ig);
 
   // Add configured exclude patterns
@@ -298,7 +299,7 @@ export async function discoverFiles(
 }
 
 /**
- * Load an ignore file (.gitignore or .deepscanignore)
+ * Load an ignore file (.gitignore, .sastopsignore, or .deepscanignore)
  */
 function loadIgnoreFile(
   dir: string,

@@ -7,7 +7,7 @@ describe('CLI Scan Command Options', () => {
   it('should parse --security option correctly', () => {
     const cmd = createScanCommand();
     // Simulate process.argv for command line arguments
-    cmd.parse(['node', 'deepscan', 'scan', '--security']);
+    cmd.parse(['node', 'sastops', 'scan', '--security']);
     const opts = cmd.opts();
     expect(opts.security).toBe(true);
     expect(opts.quality).toBeUndefined();
@@ -16,7 +16,7 @@ describe('CLI Scan Command Options', () => {
 
   it('should parse --quality and --cve options correctly', () => {
     const cmd = createScanCommand();
-    cmd.parse(['node', 'deepscan', 'scan', '--quality', '--cve']);
+    cmd.parse(['node', 'sastops', 'scan', '--quality', '--cve']);
     const opts = cmd.opts();
     expect(opts.security).toBeUndefined();
     expect(opts.ops).toBeUndefined();
@@ -26,7 +26,7 @@ describe('CLI Scan Command Options', () => {
 
   it('should parse --ops option correctly', () => {
     const cmd = createScanCommand();
-    cmd.parse(['node', 'deepscan', 'scan', '--ops']);
+    cmd.parse(['node', 'sastops', 'scan', '--ops']);
     const opts = cmd.opts();
     expect(opts.ops).toBe(true);
     expect(opts.security).toBeUndefined();
@@ -41,12 +41,12 @@ describe('CLI Scan Command Options', () => {
 
     const cmd = createScanCommand();
     // Scan a small test directory to run fast
-    await cmd.parseAsync(['node', 'deepscan', 'scan', './tests/fixtures', '--format', 'html', '--scanners', 'security']);
+    await cmd.parseAsync(['node', 'sastops', 'scan', './tests/fixtures', '--format', 'html', '--scanners', 'security']);
 
     expect(existsSync(reportPath)).toBe(true);
     const content = readFileSync(reportPath, 'utf-8');
     expect(content).toContain('<!DOCTYPE html>');
-    expect(content).toContain('DeepScan Security Report');
+    expect(content).toContain('SastOps Security & Ops Report');
 
     // Clean up
     rmSync(reportPath);

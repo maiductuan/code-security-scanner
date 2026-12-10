@@ -1,421 +1,456 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { execSync } from 'node:child_process';
-import { loadConfig } from '../src/config/loader.js';
-import { ScanPipeline } from '../src/core/pipeline.js';
-import { SecurityScanner } from '../src/scanners/security/index.js';
-import { QualityScanner } from '../src/scanners/quality/index.js';
-import { CVEScanner } from '../src/scanners/cve/index.js';
+import {
+  ensurePinnedRepo,
+  loadManifest,
+  pinManifestCommits,
+} from './benchmark/manifest.js';
+import {
+  formatOwaspScorecardMarkdown,
+  parseOwaspExpectedCsv,
+  scoreSarifAgainstOwasp,
+} from './benchmark/owasp-scorer.js';
+import { generateBenchmarkMarkdown } from './benchmark/report.js';
+import {
+  collectHostEnvironment,
+  evaluateSonarStatus,
+  getLocalPackageMeta,
+  runCodeQL,
+  runGitleaksDocker,
+  runLocalScanner,
+  runSemgrepDocker,
+  runTrivyDocker,
+} from './benchmark/runners.js';
+import type {
+  BenchmarkRunArtifact,
+  GroundTruthSuitePin,
+  OwaspScorecard,
+  RepoBenchmarkResult,
+  RepoPin,
+  ToolName,
+  ToolRunMetrics,
+} from './benchmark/types.js';
 
-export interface BenchmarkRepoSpec {
-  id: string;
-  language: string;
-  repo: string;
-  url: string;
-  tier?: 'Vulnerable Benchmark' | 'Real-World App' | 'Production Framework/Lib';
-}
+export type BenchmarkSuiteOption = 'repos' | 'owasp-python' | 'owasp-java' | 'all';
 
-export const BENCHMARK_REPOS: BenchmarkRepoSpec[] = [
-  // 1. JavaScript (3 repos)
-  { id: 'js-nodegoat', language: 'JavaScript', repo: 'OWASP/NodeGoat', url: 'https://github.com/OWASP/NodeGoat.git', tier: 'Vulnerable Benchmark' },
-  { id: 'js-dvna', language: 'JavaScript', repo: 'appsecco/dvna', url: 'https://github.com/appsecco/dvna.git', tier: 'Vulnerable Benchmark' },
-  { id: 'js-express', language: 'JavaScript', repo: 'expressjs/express', url: 'https://github.com/expressjs/express.git', tier: 'Production Framework/Lib' },
-
-  // 2. TypeScript (3 repos)
-  { id: 'ts-bulletproof', language: 'TypeScript', repo: 'alan2207/bulletproof-react', url: 'https://github.com/alan2207/bulletproof-react.git', tier: 'Real-World App' },
-  { id: 'ts-nestjs-realworld', language: 'TypeScript', repo: 'lujakob/nestjs-realworld-example-app', url: 'https://github.com/lujakob/nestjs-realworld-example-app.git', tier: 'Real-World App' },
-  { id: 'ts-zod', language: 'TypeScript', repo: 'colinhacks/zod', url: 'https://github.com/colinhacks/zod.git', tier: 'Production Framework/Lib' },
-
-  // 3. Python (3 repos)
-  { id: 'py-pygoat', language: 'Python', repo: 'adeyosemanputra/pygoat', url: 'https://github.com/adeyosemanputra/pygoat.git', tier: 'Vulnerable Benchmark' },
-  { id: 'py-vulpy', language: 'Python', repo: 'fportantier/vulpy', url: 'https://github.com/fportantier/vulpy.git', tier: 'Vulnerable Benchmark' },
-  { id: 'py-flask', language: 'Python', repo: 'pallets/flask', url: 'https://github.com/pallets/flask.git', tier: 'Production Framework/Lib' },
-
-  // 4. Java (3 repos)
-  { id: 'java-webgoat', language: 'Java', repo: 'WebGoat/WebGoat', url: 'https://github.com/WebGoat/WebGoat.git', tier: 'Vulnerable Benchmark' },
-  { id: 'java-vulnerableapp', language: 'Java', repo: 'SasanLabs/VulnerableApp', url: 'https://github.com/SasanLabs/VulnerableApp.git', tier: 'Vulnerable Benchmark' },
-  { id: 'java-petclinic', language: 'Java', repo: 'spring-projects/spring-petclinic', url: 'https://github.com/spring-projects/spring-petclinic.git', tier: 'Real-World App' },
-
-  // 5. Go (3 repos)
-  { id: 'go-testbench', language: 'Go', repo: 'Contrast-Security-OSS/go-test-bench', url: 'https://github.com/Contrast-Security-OSS/go-test-bench.git', tier: 'Vulnerable Benchmark' },
-  { id: 'go-gin', language: 'Go', repo: 'gin-gonic/gin', url: 'https://github.com/gin-gonic/gin.git', tier: 'Production Framework/Lib' },
-  { id: 'go-echo', language: 'Go', repo: 'labstack/echo', url: 'https://github.com/labstack/echo.git', tier: 'Production Framework/Lib' },
-
-  // 6. PHP (3 repos)
-  { id: 'php-dvwa', language: 'PHP', repo: 'digininja/DVWA', url: 'https://github.com/digininja/DVWA.git', tier: 'Vulnerable Benchmark' },
-  { id: 'php-xvwa', language: 'PHP', repo: 's4n7h0/xvwa', url: 'https://github.com/s4n7h0/xvwa.git', tier: 'Vulnerable Benchmark' },
-  { id: 'php-slim', language: 'PHP', repo: 'slimphp/Slim', url: 'https://github.com/slimphp/Slim.git', tier: 'Production Framework/Lib' },
-
-  // 7. Ruby (3 repos)
-  { id: 'rb-railsgoat', language: 'Ruby', repo: 'OWASP/railsgoat', url: 'https://github.com/OWASP/railsgoat.git', tier: 'Vulnerable Benchmark' },
-  { id: 'rb-sinatra', language: 'Ruby', repo: 'sinatra/sinatra', url: 'https://github.com/sinatra/sinatra.git', tier: 'Production Framework/Lib' },
-  { id: 'rb-clearance', language: 'Ruby', repo: 'thoughtbot/clearance', url: 'https://github.com/thoughtbot/clearance.git', tier: 'Production Framework/Lib' },
-
-  // 8. Rust (3 repos)
-  { id: 'rs-actix', language: 'Rust', repo: 'actix/examples', url: 'https://github.com/actix/examples.git', tier: 'Real-World App' },
-  { id: 'rs-axum', language: 'Rust', repo: 'tokio-rs/axum', url: 'https://github.com/tokio-rs/axum.git', tier: 'Production Framework/Lib' },
-  { id: 'rs-ripgrep', language: 'Rust', repo: 'BurntSushi/ripgrep', url: 'https://github.com/BurntSushi/ripgrep.git', tier: 'Production Framework/Lib' },
-
-  // 9. C (3 repos)
-  { id: 'c-hiredis', language: 'C', repo: 'redis/hiredis', url: 'https://github.com/redis/hiredis.git', tier: 'Production Framework/Lib' },
-  { id: 'c-libyaml', language: 'C', repo: 'yaml/libyaml', url: 'https://github.com/yaml/libyaml.git', tier: 'Production Framework/Lib' },
-  { id: 'c-mongoose', language: 'C', repo: 'cesanta/mongoose', url: 'https://github.com/cesanta/mongoose.git', tier: 'Production Framework/Lib' },
-
-  // 10. C++ (3 repos)
-  { id: 'cpp-fmt', language: 'C++', repo: 'fmtlib/fmt', url: 'https://github.com/fmtlib/fmt.git', tier: 'Production Framework/Lib' },
-  { id: 'cpp-spdlog', language: 'C++', repo: 'gabime/spdlog', url: 'https://github.com/gabime/spdlog.git', tier: 'Production Framework/Lib' },
-  { id: 'cpp-httplib', language: 'C++', repo: 'yhirose/cpp-httplib', url: 'https://github.com/yhirose/cpp-httplib.git', tier: 'Production Framework/Lib' },
-
-  // 11. C# (3 repos)
-  { id: 'cs-eshop', language: 'C#', repo: 'dotnet-architecture/eShopOnWeb', url: 'https://github.com/dotnet-architecture/eShopOnWeb.git', tier: 'Real-World App' },
-  { id: 'cs-webgoat-net', language: 'C#', repo: 'jerryhoff/WebGoat.NET', url: 'https://github.com/jerryhoff/WebGoat.NET.git', tier: 'Vulnerable Benchmark' },
-  { id: 'cs-dapper', language: 'C#', repo: 'DapperLib/Dapper', url: 'https://github.com/DapperLib/Dapper.git', tier: 'Production Framework/Lib' },
-
-  // 12. Kotlin (3 repos)
-  { id: 'kt-ktor', language: 'Kotlin', repo: 'ktorio/ktor-samples', url: 'https://github.com/ktorio/ktor-samples.git', tier: 'Real-World App' },
-  { id: 'kt-koin', language: 'Kotlin', repo: 'InsertKoinIO/koin', url: 'https://github.com/InsertKoinIO/koin.git', tier: 'Production Framework/Lib' },
-  { id: 'kt-okhttp', language: 'Kotlin', repo: 'square/okhttp', url: 'https://github.com/square/okhttp.git', tier: 'Production Framework/Lib' },
-
-  // 13. Swift (3 repos)
-  { id: 'swift-vapor', language: 'Swift', repo: 'vapor/vapor', url: 'https://github.com/vapor/vapor.git', tier: 'Production Framework/Lib' },
-  { id: 'swift-alamofire', language: 'Swift', repo: 'Alamofire/Alamofire', url: 'https://github.com/Alamofire/Alamofire.git', tier: 'Production Framework/Lib' },
-  { id: 'swift-crypto', language: 'Swift', repo: 'apple/swift-crypto', url: 'https://github.com/apple/swift-crypto.git', tier: 'Production Framework/Lib' },
-];
-
-interface DeepScanMetrics {
-  filesScanned: number;
-  timeMs: number;
-  sast: number;
-  secrets: number;
-  cve: number;
-  quality: number;
-  byRule: Record<string, number>;
-}
-
-interface ExternalBaseline {
-  semgrepSast: number;
-  semgrepSecrets: number;
-  trivyCve: number;
-  trivySecrets: number;
-  gitleaksSecrets: number;
-  sonarStatus: string;
-}
-
-/** Reference baselines from Docker multi-tool benchmark across the 39 repositories (3 per language) */
-const DOCKER_TOOL_BASELINES: Record<string, ExternalBaseline> = {
-  'js-nodegoat': { semgrepSast: 28, semgrepSecrets: 4, trivyCve: 93, trivySecrets: 1, gitleaksSecrets: 3, sonarStatus: '17 Vuln / 13 Hotspots' },
-  'js-dvna': { semgrepSast: 20, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'js-express': { semgrepSast: 43, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'ts-bulletproof': { semgrepSast: 5, semgrepSecrets: 0, trivyCve: 312, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: '0 Vuln / 2 Hotspots' },
-  'ts-nestjs-realworld': { semgrepSast: 0, semgrepSecrets: 0, trivyCve: 354, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'ts-zod': { semgrepSast: 40, semgrepSecrets: 1, trivyCve: 32, trivySecrets: 1, gitleaksSecrets: 3, sonarStatus: 'Scanned' },
-  'py-pygoat': { semgrepSast: 164, semgrepSecrets: 2, trivyCve: 568, trivySecrets: 4, gitleaksSecrets: 10, sonarStatus: '59 Vuln / 151 Hotspots' },
-  'py-vulpy': { semgrepSast: 45, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: 'Scanned' },
-  'py-flask': { semgrepSast: 16, semgrepSecrets: 0, trivyCve: 15, trivySecrets: 0, gitleaksSecrets: 6, sonarStatus: 'Scanned' },
-  'java-webgoat': { semgrepSast: 196, semgrepSecrets: 13, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 24, sonarStatus: 'FAILED (Needs .class)' },
-  'java-vulnerableapp': { semgrepSast: 48, semgrepSecrets: 16, trivyCve: 0, trivySecrets: 13, gitleaksSecrets: 16, sonarStatus: 'FAILED (Needs .class)' },
-  'java-petclinic': { semgrepSast: 4, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'FAILED (Needs .class)' },
-  'go-testbench': { semgrepSast: 21, semgrepSecrets: 0, trivyCve: 64, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: '11 Vuln / 1 Hotspot' },
-  'go-gin': { semgrepSast: 20, semgrepSecrets: 1, trivyCve: 8, trivySecrets: 0, gitleaksSecrets: 4, sonarStatus: 'Scanned' },
-  'go-echo': { semgrepSast: 3, semgrepSecrets: 1, trivyCve: 8, trivySecrets: 1, gitleaksSecrets: 2, sonarStatus: 'Scanned' },
-  'php-dvwa': { semgrepSast: 71, semgrepSecrets: 0, trivyCve: 1, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: '78 Vuln / 85 Hotspots' },
-  'php-xvwa': { semgrepSast: 19, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'php-slim': { semgrepSast: 0, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'rb-railsgoat': { semgrepSast: 41, semgrepSecrets: 1, trivyCve: 116, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: '9 Vuln / 25 Hotspots' },
-  'rb-sinatra': { semgrepSast: 5, semgrepSecrets: 1, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: 'Scanned' },
-  'rb-clearance': { semgrepSast: 14, semgrepSecrets: 0, trivyCve: 72, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'rs-actix': { semgrepSast: 10, semgrepSecrets: 6, trivyCve: 6, trivySecrets: 7, gitleaksSecrets: 7, sonarStatus: 'UNSUPPORTED' },
-  'rs-axum': { semgrepSast: 2, semgrepSecrets: 7, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 9, sonarStatus: 'UNSUPPORTED' },
-  'rs-ripgrep': { semgrepSast: 2, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'UNSUPPORTED' },
-  'c-hiredis': { semgrepSast: 0, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'c-libyaml': { semgrepSast: 0, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'c-mongoose': { semgrepSast: 29, semgrepSecrets: 2, trivyCve: 0, trivySecrets: 2, gitleaksSecrets: 44, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'cpp-fmt': { semgrepSast: 5, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'cpp-spdlog': { semgrepSast: 0, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'cpp-httplib': { semgrepSast: 14, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 11, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'cs-eshop': { semgrepSast: 1, semgrepSecrets: 0, trivyCve: 4, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: 'FAILED (Needs MSBuild)' },
-  'cs-webgoat-net': { semgrepSast: 70, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'FAILED (Needs MSBuild)' },
-  'cs-dapper': { semgrepSast: 11, semgrepSecrets: 0, trivyCve: 9, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'FAILED (Needs MSBuild)' },
-  'kt-ktor': { semgrepSast: 3, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 1, sonarStatus: '0 Vuln / 4 Hotspots' },
-  'kt-koin': { semgrepSast: 3, semgrepSecrets: 0, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'Scanned' },
-  'kt-okhttp': { semgrepSast: 20, semgrepSecrets: 1, trivyCve: 78, trivySecrets: 1, gitleaksSecrets: 21, sonarStatus: 'Scanned' },
-  'swift-vapor': { semgrepSast: 0, semgrepSecrets: 8, trivyCve: 0, trivySecrets: 1, gitleaksSecrets: 5, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'swift-alamofire': { semgrepSast: 346, semgrepSecrets: 0, trivyCve: 9, trivySecrets: 0, gitleaksSecrets: 0, sonarStatus: 'PAYWALL (Dev Edition)' },
-  'swift-crypto': { semgrepSast: 1, semgrepSecrets: 37, trivyCve: 0, trivySecrets: 0, gitleaksSecrets: 2203, sonarStatus: 'PAYWALL (Dev Edition)' },
-};
-
-function parseArgs(): {
+export interface BenchmarkCliOptions {
+  suite: BenchmarkSuiteOption;
+  tools: Set<ToolName>;
+  filterLangs: string[];
+  filterRepos: string[];
+  includeOps: boolean;
+  includeCve: boolean;
+  includeQuality: boolean;
   reposDir: string;
-  withDocker: boolean;
-  noCve: boolean;
-  outputJson: string;
-  filterLangs?: string[];
-} {
-  const args = process.argv.slice(2);
+  outputDir: string;
+  manifestPath: string;
+  pinCommits: boolean;
+  scoreOwasp?: {
+    expectedCsvPath: string;
+    sarifPath: string;
+    tool: string;
+    toolVersion: string;
+    suiteName: string;
+  };
+}
+
+const VALID_TOOLS: ReadonlySet<ToolName> = new Set([
+  'scanner',
+  'semgrep',
+  'codeql',
+  'trivy',
+  'gitleaks',
+  'sonarqube',
+]);
+
+function readFlagValue(args: string[], index: number, flag: string): { value: string; nextIndex: number } {
+  const arg = args[index];
+  if (arg.startsWith(`${flag}=`)) {
+    return { value: arg.slice(flag.length + 1), nextIndex: index };
+  }
+  const next = args[index + 1];
+  if (!next) {
+    throw new Error(`Missing value for flag ${flag}`);
+  }
+  return { value: next, nextIndex: index + 1 };
+}
+
+/**
+ * Parse CLI arguments for the reproducible Benchmark v2 runner.
+ */
+export function parseBenchmarkArgs(argv: string[]): BenchmarkCliOptions {
+  let suite: BenchmarkSuiteOption = 'repos';
+  const tools = new Set<ToolName>(['scanner']);
+  let explicitTools = false;
+  let filterLangs: string[] = [];
+  let filterRepos: string[] = [];
+  let includeOps = true;
+  let includeCve = true;
+  let includeQuality = false;
   let reposDir = resolve(process.cwd(), '.benchmark-repos');
-  let withDocker = false;
-  let noCve = false;
-  let outputJson = resolve(process.cwd(), 'benchmark-summary.json');
-  let filterLangs: string[] | undefined;
+  let outputDir = resolve(process.cwd(), 'benchmarks/results/latest');
+  let manifestPath = resolve(process.cwd(), 'benchmarks/manifest.json');
+  let pinCommits = false;
 
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--repos-dir' && args[i + 1]) {
-      reposDir = resolve(args[++i]);
-    } else if (arg.startsWith('--repos-dir=')) {
-      reposDir = resolve(arg.slice('--repos-dir='.length));
-    } else if (arg === '--with-docker') {
-      withDocker = true;
+  let scoreExpectedCsv: string | undefined;
+  let scoreSarif: string | undefined;
+  let scoreTool = 'external';
+  let scoreToolVersion = 'unknown';
+  let scoreSuiteName = 'OWASP Benchmark';
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--pin-commits') {
+      pinCommits = true;
+    } else if (arg === '--no-ops') {
+      includeOps = false;
     } else if (arg === '--no-cve') {
-      noCve = true;
-    } else if (arg === '--output' && args[i + 1]) {
-      outputJson = resolve(args[++i]);
-    } else if (arg === '--lang' && args[i + 1]) {
-      filterLangs = args[++i].toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
-    } else if (arg.startsWith('--lang=')) {
-      filterLangs = arg.slice('--lang='.length).toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
-    }
-  }
-
-  return { reposDir, withDocker, noCve, outputJson, filterLangs };
-}
-
-function ensureRepoCloned(spec: BenchmarkRepoSpec, reposDir: string): string {
-  mkdirSync(reposDir, { recursive: true });
-  const targetDir = join(reposDir, spec.id);
-  if (existsSync(targetDir)) {
-    return targetDir;
-  }
-  console.log(`[Clone] Cloning ${spec.repo} (${spec.language}) into ${targetDir}...`);
-  execSync(`git clone --depth 1 "${spec.url}" "${targetDir}"`, { stdio: 'inherit' });
-  return targetDir;
-}
-
-async function runDeepScanOnRepo(repoPath: string, noCve = false): Promise<DeepScanMetrics> {
-  const config = await loadConfig({
-    targetPath: repoPath,
-    cliOverrides: {
-      cache: false,
-      deep: true,
-      scanners: {
-        security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
-        quality: {
-          enabled: true,
-          thresholds: {
-            maxComplexity: 15,
-            maxCognitiveComplexity: 20,
-            maxFileLength: 500,
-            maxFunctionLength: 50,
-            maxNestingDepth: 4,
-            minCommentRatio: 0.1,
-          },
-        },
-        cve: { enabled: !noCve, sources: ['osv'], failOnSeverity: 'critical' },
-      },
-    },
-  });
-
-  const pipeline = new ScanPipeline(config);
-  pipeline.addScanner(new SecurityScanner());
-  pipeline.addScanner(new QualityScanner());
-  if (!noCve) {
-    pipeline.addScanner(new CVEScanner());
-  }
-
-  const start = Date.now();
-  const result = await pipeline.run({ targetPath: repoPath });
-  const timeMs = Date.now() - start;
-
-  let sast = 0;
-  let secrets = 0;
-  let cve = 0;
-  let quality = 0;
-  const byRule: Record<string, number> = {};
-
-  for (const f of result.findings) {
-    byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
-    if (f.scanner === 'cve') {
-      cve++;
-    } else if (f.scanner === 'quality') {
-      quality++;
-    } else if (f.category === 'secrets' || f.ruleId.startsWith('SEC-SEC-')) {
-      secrets++;
-    } else {
-      sast++;
+      includeCve = false;
+    } else if (arg === '--with-quality') {
+      includeQuality = true;
+    } else if (arg === '--no-quality') {
+      includeQuality = false;
+    } else if (arg === '--with-docker') {
+      tools.add('semgrep');
+      tools.add('trivy');
+      tools.add('gitleaks');
+    } else if (arg === '--suite' || arg.startsWith('--suite=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--suite');
+      i = nextIndex;
+      if (value === 'repos' || value === 'owasp-python' || value === 'owasp-java' || value === 'all') {
+        suite = value;
+      } else {
+        throw new Error(`Invalid --suite value "${value}". Expected repos, owasp-python, owasp-java, or all.`);
+      }
+    } else if (arg === '--tools' || arg.startsWith('--tools=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--tools');
+      i = nextIndex;
+      if (!explicitTools) {
+        tools.clear();
+        explicitTools = true;
+      }
+      for (const rawTool of value.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)) {
+        if (!VALID_TOOLS.has(rawTool as ToolName)) {
+          throw new Error(`Unsupported tool "${rawTool}" in --tools`);
+        }
+        tools.add(rawTool as ToolName);
+      }
+    } else if (arg === '--lang' || arg.startsWith('--lang=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--lang');
+      i = nextIndex;
+      filterLangs = value.toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg === '--repo' || arg.startsWith('--repo=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--repo');
+      i = nextIndex;
+      filterRepos = value.toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg === '--repos-dir' || arg.startsWith('--repos-dir=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--repos-dir');
+      i = nextIndex;
+      reposDir = resolve(value);
+    } else if (arg === '--output-dir' || arg.startsWith('--output-dir=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--output-dir');
+      i = nextIndex;
+      outputDir = resolve(value);
+    } else if (arg === '--manifest' || arg.startsWith('--manifest=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--manifest');
+      i = nextIndex;
+      manifestPath = resolve(value);
+    } else if (arg === '--score-owasp') {
+      const csv = argv[i + 1];
+      const sarif = argv[i + 2];
+      if (!csv || !sarif) {
+        throw new Error('Usage: --score-owasp <expectedCsv> <sarifFile>');
+      }
+      scoreExpectedCsv = resolve(csv);
+      scoreSarif = resolve(sarif);
+      i += 2;
+    } else if (arg === '--tool' || arg.startsWith('--tool=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--tool');
+      i = nextIndex;
+      scoreTool = value;
+    } else if (arg === '--tool-version' || arg.startsWith('--tool-version=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--tool-version');
+      i = nextIndex;
+      scoreToolVersion = value;
+    } else if (arg === '--suite-name' || arg.startsWith('--suite-name=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--suite-name');
+      i = nextIndex;
+      scoreSuiteName = value;
     }
   }
 
   return {
-    filesScanned: result.summary.filesScanned,
-    timeMs,
-    sast,
-    secrets,
-    cve,
-    quality,
-    byRule,
+    suite,
+    tools,
+    filterLangs,
+    filterRepos,
+    includeOps,
+    includeCve,
+    includeQuality,
+    reposDir,
+    outputDir,
+    manifestPath,
+    pinCommits,
+    ...(scoreExpectedCsv && scoreSarif
+      ? {
+          scoreOwasp: {
+            expectedCsvPath: scoreExpectedCsv,
+            sarifPath: scoreSarif,
+            tool: scoreTool,
+            toolVersion: scoreToolVersion,
+            suiteName: scoreSuiteName,
+          },
+        }
+      : {}),
   };
 }
 
-function runDockerToolsIfRequested(repoPath: string, repoId: string, resultsDir: string): Partial<ExternalBaseline> {
-  mkdirSync(resultsDir, { recursive: true });
-  const dockerMount = repoPath.replace(/\\/g, '/');
-  const outMount = resultsDir.replace(/\\/g, '/');
-  const baseline: Partial<ExternalBaseline> = {};
-
-  try {
-    execSync(
-      `docker run --rm --cpus="1.0" --memory="512m" -v "${dockerMount}:/src:ro" -v "${outMount}:/out" zricethezav/gitleaks:latest detect --source=/src --no-git --report-format=json --report-path=/out/gitleaks-${repoId}.json --exit-code=0`,
-      { stdio: 'ignore' },
-    );
-    const gl = JSON.parse(readFileSync(join(resultsDir, `gitleaks-${repoId}.json`), 'utf-8'));
-    baseline.gitleaksSecrets = Array.isArray(gl) ? gl.length : 0;
-  } catch {
-    // Ignore docker error
-  }
-
-  try {
-    execSync(
-      `docker run --rm --cpus="1.0" --memory="1g" -v "${dockerMount}:/src:ro" -v "${outMount}:/out" aquasec/trivy:latest fs /src --scanners vuln,secret --format json --output /out/trivy-${repoId}.json --quiet`,
-      { stdio: 'ignore' },
-    );
-    const tv = JSON.parse(readFileSync(join(resultsDir, `trivy-${repoId}.json`), 'utf-8'));
-    let vulns = 0;
-    let secs = 0;
-    for (const r of tv.Results || []) {
-      vulns += (r.Vulnerabilities || []).length;
-      secs += (r.Secrets || []).length;
-    }
-    baseline.trivyCve = vulns;
-    baseline.trivySecrets = secs;
-  } catch {
-    // Ignore docker error
-  }
-
-  try {
-    execSync(
-      `docker run --rm --cpus="1.0" --memory="1g" -v "${dockerMount}:/src:ro" -v "${outMount}:/out" semgrep/semgrep:latest semgrep scan --config p/default /src --jobs 1 --max-target-bytes 500000 --timeout 5 --json --output /out/semgrep-${repoId}.json --quiet`,
-      { stdio: 'ignore' },
-    );
-    const sg = JSON.parse(readFileSync(join(resultsDir, `semgrep-${repoId}.json`), 'utf-8'));
-    let sast = 0;
-    let secs = 0;
-    for (const r of sg.results || []) {
-      const id = String(r.check_id || '');
-      if (id.includes('secrets')) secs++;
-      else if (!id.includes('yaml') && !id.includes('dockerfile') && !id.includes('dependabot')) sast++;
-    }
-    baseline.semgrepSast = sast;
-    baseline.semgrepSecrets = secs;
-  } catch {
-    // Ignore docker error
-  }
-
-  return baseline;
+function selectRepos(
+  repos: RepoPin[],
+  filterLangs: string[],
+  filterRepos: string[],
+): RepoPin[] {
+  return repos.filter((r) => {
+    const langOk =
+      filterLangs.length === 0 ||
+      filterLangs.some((fl) => r.language.toLowerCase() === fl);
+    const repoOk =
+      filterRepos.length === 0 ||
+      filterRepos.some(
+        (fr) => r.id.toLowerCase() === fr || r.repo.toLowerCase() === fr,
+      );
+    return langOk && repoOk;
+  });
 }
 
-async function main() {
-  const { reposDir, withDocker, noCve, outputJson, filterLangs } = parseArgs();
-  const reposToRun = filterLangs && filterLangs.length > 0
-    ? BENCHMARK_REPOS.filter(r =>
-        filterLangs.some(fl => r.language.toLowerCase() === fl || r.id.toLowerCase().includes(fl)),
-      )
-    : BENCHMARK_REPOS;
+function selectGroundTruthSuites(
+  suites: GroundTruthSuitePin[],
+  suiteOption: BenchmarkSuiteOption,
+): GroundTruthSuitePin[] {
+  if (suiteOption === 'repos') return [];
+  if (suiteOption === 'all') return suites;
+  return suites.filter((s) => s.id === suiteOption);
+}
 
-  console.log(`\n================================================================================`);
-  console.log(`  DeepScan 13-Language Benchmark Suite (${reposToRun.length} repositories)`);
-  console.log(`  Repos Directory: ${reposDir}`);
-  console.log(`  Docker Live Run: ${withDocker ? 'ENABLED' : 'CACHED BASELINES (use --with-docker for live Docker run)'}`);
-  console.log(`================================================================================\n`);
+async function runToolsForTarget(options: {
+  targetId: string;
+  repoPath: string;
+  codeqlLanguage: string | null;
+  codeqlBuildMode: 'none' | 'autobuild' | null;
+  repoPin?: RepoPin;
+  cli: BenchmarkCliOptions;
+  manifest: ReturnType<typeof loadManifest>;
+}): Promise<{ filesScanned: number; tools: Partial<Record<ToolName, ToolRunMetrics>> }> {
+  const { targetId, repoPath, codeqlLanguage, codeqlBuildMode, repoPin, cli, manifest } = options;
+  const tools: Partial<Record<ToolName, ToolRunMetrics>> = {};
+  let filesScanned = 0;
 
-  const summaryRows: Array<{
-    id: string;
-    language: string;
-    repo: string;
-    deepscan: DeepScanMetrics;
-    baseline: ExternalBaseline;
-  }> = [];
+  if (cli.tools.has('scanner')) {
+    const res = await runLocalScanner({
+      repoPath,
+      repoId: targetId,
+      outputRoot: cli.outputDir,
+      includeOps: cli.includeOps,
+      includeQuality: cli.includeQuality,
+      includeCve: cli.includeCve,
+      deep: manifest.tools.scanner.deep,
+    });
+    filesScanned = res.filesScanned;
+    tools.scanner = res.metrics;
+  }
 
-  for (const spec of reposToRun) {
-    const repoPath = ensureRepoCloned(spec, reposDir);
-    const deepscan = await runDeepScanOnRepo(repoPath, noCve);
-
-    let baseline = { ...DOCKER_TOOL_BASELINES[spec.id] };
-    if (withDocker) {
-      const live = runDockerToolsIfRequested(repoPath, spec.id, resolve(reposDir, '../results'));
-      baseline = { ...baseline, ...live };
-    }
-
-    summaryRows.push({
-      id: spec.id,
-      language: spec.language,
-      repo: spec.repo,
-      deepscan,
-      baseline,
+  if (cli.tools.has('semgrep')) {
+    tools.semgrep = runSemgrepDocker({
+      repoPath,
+      repoId: targetId,
+      outputRoot: cli.outputDir,
+      image: manifest.tools.semgrep.image,
+      version: manifest.tools.semgrep.version,
+      config: manifest.tools.semgrep.config ?? 'p/default',
     });
   }
 
-  // Print formatted Markdown comparison table
-  console.log(`\n### 13-Language Benchmark Results (DeepScan vs Semgrep vs Trivy vs Gitleaks vs SonarQube)\n`);
-  console.log(
-    `| Language | Repository | Files | DeepScan Time | DeepScan (SAST / Sec / CVE / Qual) | Semgrep (SAST / Sec) | Trivy (CVE / Sec) | Gitleaks (Sec) | SonarQube |`,
-  );
-  console.log(`|---|---|---:|---:|---|---|---|---|---|`);
-
-  const totals = {
-    files: 0,
-    timeMs: 0,
-    dsSast: 0,
-    dsSec: 0,
-    dsCve: 0,
-    dsQual: 0,
-    sgSast: 0,
-    sgSec: 0,
-    tvCve: 0,
-    tvSec: 0,
-    glSec: 0,
-  };
-
-  for (const row of summaryRows) {
-    const { deepscan: ds, baseline: bl } = row;
-    totals.files += ds.filesScanned;
-    totals.timeMs += ds.timeMs;
-    totals.dsSast += ds.sast;
-    totals.dsSec += ds.secrets;
-    totals.dsCve += ds.cve;
-    totals.dsQual += ds.quality;
-    totals.sgSast += bl.semgrepSast;
-    totals.sgSec += bl.semgrepSecrets;
-    totals.tvCve += bl.trivyCve;
-    totals.tvSec += bl.trivySecrets;
-    totals.glSec += bl.gitleaksSecrets;
-
-    console.log(
-      `| **${row.language}** | \`${row.repo}\` | ${ds.filesScanned} | ${(ds.timeMs / 1000).toFixed(2)}s | **${ds.sast}** / **${ds.secrets}** / **${ds.cve}** / ${ds.quality} | ${bl.semgrepSast} / ${bl.semgrepSecrets} | ${bl.trivyCve} / ${bl.trivySecrets} | ${bl.gitleaksSecrets} | ${bl.sonarStatus} |`,
-    );
+  if (cli.tools.has('codeql')) {
+    tools.codeql = runCodeQL({
+      repoPath,
+      repoId: targetId,
+      outputRoot: cli.outputDir,
+      binary: manifest.tools.codeql.binary,
+      language: codeqlLanguage,
+      buildMode: codeqlBuildMode,
+      querySuite: manifest.tools.codeql.querySuite,
+    });
   }
 
-  console.log(
-    `| **TOTAL** | **${summaryRows.length} Repos** | **${totals.files}** | **${(totals.timeMs / 1000).toFixed(1)}s** | **${totals.dsSast} SAST / ${totals.dsSec} Sec / ${totals.dsCve} CVE / ${totals.dsQual} Qual** | **${totals.sgSast} SAST / ${totals.sgSec} Sec** | **${totals.tvCve} CVE / ${totals.tvSec} Sec** | **${totals.glSec} Sec** | **7/13 Supported** |\n`,
-  );
+  if (cli.tools.has('trivy')) {
+    tools.trivy = runTrivyDocker({
+      repoPath,
+      repoId: targetId,
+      outputRoot: cli.outputDir,
+      image: manifest.tools.trivy.image,
+      version: manifest.tools.trivy.version,
+      scanners: manifest.tools.trivy.scanners ?? 'vuln,secret',
+    });
+  }
 
-  writeFileSync(
-    outputJson,
-    JSON.stringify(
-      {
-        timestamp: new Date().toISOString(),
-        totals,
-        repositories: summaryRows,
-      },
-      null,
-      2,
-    ),
-    'utf-8',
-  );
-  console.log(`Benchmark summary saved to: ${outputJson}`);
+  if (cli.tools.has('gitleaks')) {
+    tools.gitleaks = runGitleaksDocker({
+      repoPath,
+      repoId: targetId,
+      outputRoot: cli.outputDir,
+      image: manifest.tools.gitleaks.image,
+      version: manifest.tools.gitleaks.version,
+    });
+  }
+
+  if (cli.tools.has('sonarqube') && repoPin) {
+    tools.sonarqube = evaluateSonarStatus(repoPin, manifest.tools.sonarqube.version);
+  }
+
+  return { filesScanned, tools };
+}
+
+async function main(): Promise<void> {
+  const cli = parseBenchmarkArgs(process.argv.slice(2));
+
+  if (cli.scoreOwasp) {
+    const csvContent = readFileSync(cli.scoreOwasp.expectedCsvPath, 'utf-8');
+    const sarifContent = readFileSync(cli.scoreOwasp.sarifPath, 'utf-8');
+    const expectedCases = parseOwaspExpectedCsv(csvContent);
+    const scorecard = scoreSarifAgainstOwasp({
+      suiteId: 'offline-owasp',
+      suiteName: cli.scoreOwasp.suiteName,
+      commit: 'local',
+      tool: cli.scoreOwasp.tool,
+      toolVersion: cli.scoreOwasp.toolVersion,
+      expectedCases,
+      sarifJson: sarifContent,
+    });
+    console.log(formatOwaspScorecardMarkdown([scorecard]));
+    return;
+  }
+
+  if (cli.pinCommits) {
+    console.log(`Pinning remote HEAD commit SHAs into ${cli.manifestPath}...`);
+    const result = pinManifestCommits(cli.manifestPath);
+    console.log(`Pinned ${result.pinned} targets.`);
+    if (result.failed.length > 0) {
+      console.warn(`Failed to resolve commits for: ${result.failed.join(', ')}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  const manifest = loadManifest(cli.manifestPath);
+  const env = collectHostEnvironment();
+  mkdirSync(cli.outputDir, { recursive: true });
+
+  const reposToRun =
+    cli.suite === 'repos' || cli.suite === 'all'
+      ? selectRepos(manifest.repositories, cli.filterLangs, cli.filterRepos)
+      : [];
+  const suitesToRun = selectGroundTruthSuites(manifest.groundTruthSuites, cli.suite);
+
+  console.log(`\n================================================================================`);
+  console.log(`  ${env.scannerName}@${env.scannerVersion} — Reproducible Benchmark v2`);
+  console.log(`  Suite: ${cli.suite} | Repos: ${reposToRun.length} | OWASP Suites: ${suitesToRun.length}`);
+  console.log(`  Tools: ${Array.from(cli.tools).join(', ')}`);
+  console.log(`  Output: ${cli.outputDir}`);
+  console.log(`================================================================================\n`);
+
+  const repoResults: RepoBenchmarkResult[] = [];
+  for (const repoSpec of reposToRun) {
+    const { repoPath, resolvedCommit } = ensurePinnedRepo(repoSpec, cli.reposDir);
+    const { filesScanned, tools } = await runToolsForTarget({
+      targetId: repoSpec.id,
+      repoPath,
+      codeqlLanguage: repoSpec.codeqlLanguage,
+      codeqlBuildMode: repoSpec.codeqlBuildMode,
+      repoPin: repoSpec,
+      cli,
+      manifest,
+    });
+
+    repoResults.push({
+      id: repoSpec.id,
+      language: repoSpec.language,
+      repo: repoSpec.repo,
+      tier: repoSpec.tier,
+      analysisMode: repoSpec.analysisMode,
+      pinnedCommit: repoSpec.commit,
+      resolvedCommit,
+      filesScanned,
+      tools,
+    });
+  }
+
+  const owaspScorecards: OwaspScorecard[] = [];
+  const pkg = getLocalPackageMeta();
+
+  for (const suite of suitesToRun) {
+    const { repoPath, resolvedCommit } = ensurePinnedRepo(suite, cli.reposDir);
+    const expectedCsvPath = join(repoPath, suite.expectedResultsFile);
+    if (!existsSync(expectedCsvPath)) {
+      console.warn(`[OWASP] Expected results file missing: ${expectedCsvPath}`);
+      continue;
+    }
+    const expectedCases = parseOwaspExpectedCsv(readFileSync(expectedCsvPath, 'utf-8'));
+
+    const { tools } = await runToolsForTarget({
+      targetId: suite.id,
+      repoPath,
+      codeqlLanguage: suite.codeqlLanguage,
+      codeqlBuildMode: suite.codeqlBuildMode,
+      cli,
+      manifest,
+    });
+
+    for (const [toolName, metrics] of Object.entries(tools)) {
+      if (!metrics || metrics.status !== 'ok' || !metrics.rawArtifactPath) continue;
+      const sarifFullPath = join(cli.outputDir, metrics.rawArtifactPath);
+      if (!existsSync(sarifFullPath)) continue;
+
+      const scorecard = scoreSarifAgainstOwasp({
+        suiteId: suite.id,
+        suiteName: suite.name,
+        commit: resolvedCommit,
+        tool: toolName === 'scanner' ? pkg.name : toolName,
+        toolVersion: metrics.version,
+        expectedCases,
+        sarifJson: readFileSync(sarifFullPath, 'utf-8'),
+      });
+      owaspScorecards.push(scorecard);
+    }
+  }
+
+  const artifact: BenchmarkRunArtifact = {
+    schemaVersion: '2.0.0',
+    runId: `run-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    environment: env,
+    manifestPath: 'benchmarks/manifest.json',
+    repos: repoResults,
+    owaspScorecards,
+  };
+
+  const summaryPath = join(cli.outputDir, 'summary.json');
+  const reportPath = join(cli.outputDir, 'REPORT.md');
+  const reportMd = generateBenchmarkMarkdown(artifact);
+
+  writeFileSync(summaryPath, `${JSON.stringify(artifact, null, 2)}\n`, 'utf-8');
+  writeFileSync(reportPath, reportMd, 'utf-8');
+
+  if (owaspScorecards.length > 0) {
+    const scorecardPath = join(cli.outputDir, 'SCORECARD.md');
+    writeFileSync(scorecardPath, formatOwaspScorecardMarkdown(owaspScorecards), 'utf-8');
+  }
+
+  console.log(reportMd);
+  console.log(`Artifacts written to: ${cli.outputDir}`);
 }
 
 if (process.argv[1]?.replace(/\\/g, '/').endsWith('scripts/benchmark.ts')) {
-  main().catch(err => {
+  main().catch((err) => {
     console.error('Benchmark failed:', err);
     process.exit(1);
   });

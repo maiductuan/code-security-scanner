@@ -185,7 +185,7 @@ if (process.argv[1] && process.argv[1].endsWith('convert-rules.ts')) {
     console.log(`Converting Semgrep rules from: ${input}`);
     const result = convertSemgrepRules(resolve(input), category);
 
-    // Validate with DeepScan schema
+    // Validate with SastOps schema
     RuleFileSchema.parse(result);
 
     // Write output

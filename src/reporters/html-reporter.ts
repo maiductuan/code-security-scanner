@@ -40,7 +40,7 @@ export class HtmlReporter extends BaseReporter {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DeepScan Security Report</title>
+<title>SastOps Security & Ops Report</title>
 ${this.renderStyles()}
 </head>
 <body>
@@ -97,8 +97,8 @@ ${this.renderScript()}
         </svg>
       </div>
       <div>
-        <h1 class="logo-text">DeepScan</h1>
-        <p class="logo-sub">Security Report</p>
+        <h1 class="logo-text">SastOps</h1>
+        <p class="logo-sub">Security & Ops Report</p>
       </div>
     </div>
     <div class="header-meta">

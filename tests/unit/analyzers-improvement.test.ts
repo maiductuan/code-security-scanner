@@ -22,11 +22,11 @@ import { CVEScanner } from '../../src/scanners/cve/index.js';
 import { RuleEngine } from '../../src/rules/rule-engine.js';
 import { ScanPipeline } from '../../src/core/pipeline.js';
 import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
-import { DeepScanConfigSchema } from '../../src/config/schema.js';
+import { SastOpsConfigSchema } from '../../src/config/schema.js';
 import { analyzeTaintFlow } from '../../src/core/taint-tracker.js';
 import { applyBaseline, loadBaseline, saveBaseline } from '../../src/core/baseline.js';
 import { AIValidator } from '../../src/core/ai-validator.js';
-import { DEEPSCAN_VERSION } from '../../src/version.js';
+import { SASTOPS_VERSION } from '../../src/version.js';
 import { parseDependencies, isValidResolvedVersion } from '../../src/scanners/cve/parsers/package-parser.js';
 
 describe('Improved Analyzers Verification Round 2', () => {
@@ -950,7 +950,7 @@ def greet(name: str) -> str:
 
   describe('Round 10 Default Scanner Policy & Lockfile-First CVE Resolution', () => {
     it('should enable security and ops by default, with quality and cve disabled by default', () => {
-      const schemaDefaults = DeepScanConfigSchema.parse({});
+      const schemaDefaults = SastOpsConfigSchema.parse({});
       expect(schemaDefaults.scanners.security.enabled).toBe(true);
       expect(schemaDefaults.scanners.ops.enabled).toBe(true);
       expect(schemaDefaults.scanners.quality.enabled).toBe(false);
@@ -1013,7 +1013,7 @@ category = "main"
     });
 
     it('should strictly resolve locked versions over manifest minimum semver ranges (sibling & monorepo parents)', () => {
-      const root = mkdtempSync(join(tmpdir(), 'deepscan-locktest-'));
+      const root = mkdtempSync(join(tmpdir(), 'sastops-locktest-'));
       try {
         // 1. npm sibling package-lock.json overrides package.json ^0.21.0 with 1.7.9
         const npmDir = join(root, 'npm-proj');
@@ -1081,7 +1081,7 @@ dependencies = [
     });
 
     it('should skip manifest scanning in CVEScanner when covering lockfile is in discoveredLockFiles and clean PEP508 bounds', async () => {
-      const root = mkdtempSync(join(tmpdir(), 'deepscan-cveskip-'));
+      const root = mkdtempSync(join(tmpdir(), 'sastops-cveskip-'));
       try {
         const pkgPath = join(root, 'package.json');
         const lockPath = join(root, 'package-lock.json');
@@ -1115,7 +1115,7 @@ dependencies = [
     });
 
     it('should not let an unrelated non-workspace parent lockfile override independent nested package.json manifests', () => {
-      const root = mkdtempSync(join(tmpdir(), 'deepscan-nonws-'));
+      const root = mkdtempSync(join(tmpdir(), 'sastops-nonws-'));
       try {
         const exampleAppDir = join(root, 'examples', 'app');
         mkdirSync(exampleAppDir, { recursive: true });
@@ -1148,13 +1148,13 @@ dependencies = [
   });
 
   describe('Round 11 P0-P2 Upgrades: Version, Baseline, Extra Lockfiles, IaC & Parallel AIValidator', () => {
-    it('should read DEEPSCAN_VERSION matching package.json', () => {
+    it('should read SASTOPS_VERSION matching package.json', () => {
       const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf-8')) as { version: string };
-      expect(DEEPSCAN_VERSION).toBe(pkg.version);
+      expect(SASTOPS_VERSION).toBe(pkg.version);
     });
 
     it('should save, load, and apply baselines (both baseline JSON and ScanResult JSON) and recalculate summaries', () => {
-      const root = mkdtempSync(join(tmpdir(), 'deepscan-baseline-'));
+      const root = mkdtempSync(join(tmpdir(), 'sastops-baseline-'));
       try {
         const baselinePath = join(root, 'baseline.json');
         const reportPath = join(root, 'prior-report.json');
@@ -1193,7 +1193,7 @@ dependencies = [
         expect(loadedFromReport.has('fp-old-001')).toBe(true);
 
         const mockResult = {
-          version: DEEPSCAN_VERSION,
+          version: SASTOPS_VERSION,
           target: root,
           findings: [fOld, fNew],
           summary: {
@@ -1439,7 +1439,7 @@ export function getDevCredentials() {
     });
 
     it('should skip code unit test files (shared.test.ts, test_scanner.py) in ScanPipeline while scanning production source files', async () => {
-      const tmpDir = mkdtempSync(join(tmpdir(), 'deepscan-test-skip-'));
+      const tmpDir = mkdtempSync(join(tmpdir(), 'sastops-test-skip-'));
       try {
         mkdirSync(join(tmpDir, 'src'), { recursive: true });
         mkdirSync(join(tmpDir, 'tests'), { recursive: true });
@@ -1460,7 +1460,7 @@ export function getDevCredentials() {
           'utf-8',
         );
 
-        const cfg = DeepScanConfigSchema.parse({
+        const cfg = SastOpsConfigSchema.parse({
           cache: false,
           scanners: {
             security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },
@@ -1485,7 +1485,7 @@ export function getDevCredentials() {
 
   describe('Round 12 Corpus Audit Systemic FP Elimination', () => {
     it('should skip Qt XML .ts translation files in ScanPipeline', async () => {
-      const tmpDir = mkdtempSync(join(tmpdir(), 'deepscan-qt-ts-'));
+      const tmpDir = mkdtempSync(join(tmpdir(), 'sastops-qt-ts-'));
       try {
         mkdirSync(join(tmpDir, 'translations'), { recursive: true });
         writeFileSync(
@@ -1494,7 +1494,7 @@ export function getDevCredentials() {
           'utf-8',
         );
 
-        const cfg = DeepScanConfigSchema.parse({
+        const cfg = SastOpsConfigSchema.parse({
           cache: false,
           scanners: {
             security: { enabled: true, severity: ['critical', 'high', 'medium', 'low'] },

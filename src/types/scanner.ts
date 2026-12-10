@@ -1,6 +1,6 @@
 import type { Finding, ScanResult, SourceLocation, CodeContext } from './finding.js';
 import type { Rule } from './rule.js';
-import type { DeepScanConfig, OutputFormat } from './config.js';
+import type { SastOpsConfig, OutputFormat } from './config.js';
 import type { Parser, Tree } from 'web-tree-sitter';
 import type { FileCodeModel } from '../core/code-model.js';
 import type { ProjectSymbolGraph } from '../core/project-graph.js';
@@ -17,7 +17,7 @@ export interface ScanFileContext {
   language: string;
   tree: Tree | null;
   parser: Parser | null;
-  config: DeepScanConfig;
+  config: SastOpsConfig;
   rules: Rule[];
   /** Absolute lowercased paths of lockfiles discovered in the current scan run */
   discoveredLockFiles?: Set<string>;
@@ -37,7 +37,7 @@ export interface IScanner {
   type: 'security' | 'quality' | 'cve' | 'ops';
 
   /** Initialize the scanner with configuration */
-  initialize(config: DeepScanConfig): Promise<void>;
+  initialize(config: SastOpsConfig): Promise<void>;
 
   /** Scan a single file and return findings */
   scanFile(context: ScanFileContext): Promise<Finding[]>;
@@ -129,7 +129,7 @@ export type ProgressCallback = (current: number, total: number, file: string) =>
 
 /** Pipeline options */
 export interface PipelineOptions {
-  config: DeepScanConfig;
+  config: SastOpsConfig;
   targetPath: string;
   onProgress?: ProgressCallback;
 }

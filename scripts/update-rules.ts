@@ -18,7 +18,7 @@ function validateBuiltInRules(): void {
   const errors: string[] = [];
   let totalRules = 0;
 
-  console.log('Validating DeepScan built-in rulesets...\n');
+  console.log('Validating SastOps built-in rulesets...\n');
 
   for (const relPath of BUILTIN_RULE_FILES) {
     const absPath = resolve(process.cwd(), relPath);
@@ -93,7 +93,7 @@ function validateBuiltInRules(): void {
     process.exit(1);
   }
 
-  console.log('\nAll DeepScan built-in rules passed validation.');
+  console.log('\nAll SastOps built-in rules passed validation.');
 }
 
 validateBuiltInRules();

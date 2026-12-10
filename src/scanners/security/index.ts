@@ -4,7 +4,7 @@
 
 import type { Finding, Severity } from '../../types/finding.js';
 import type { IScanner, ScanFileContext } from '../../types/scanner.js';
-import type { DeepScanConfig } from '../../types/config.js';
+import type { SastOpsConfig } from '../../types/config.js';
 import { BaseScanner, createFinding } from '../base-scanner.js';
 import { evaluateFileTaintContext } from '../../core/taint-tracker.js';
 
@@ -172,7 +172,7 @@ export class SecurityScanner extends BaseScanner implements IScanner {
 
   private enabledSeverities: Set<string> = new Set();
 
-  async initialize(config: DeepScanConfig): Promise<void> {
+  async initialize(config: SastOpsConfig): Promise<void> {
     await super.initialize(config);
 
     // Store enabled severity levels for filtering

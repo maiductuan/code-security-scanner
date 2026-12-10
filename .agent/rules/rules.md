@@ -2,9 +2,9 @@
 trigger: always_on
 ---
 
-# Contributing to DeepScan
+# Contributing to SastOps
 
-Thank you for your interest in contributing to DeepScan! To maintain the highest standards of reliability, performance, and accuracy for our users, we enforce a strict development and testing workflow. Please read and follow these guidelines before submitting any changes.
+Thank you for your interest in contributing to SastOps! To maintain the highest standards of reliability, performance, and accuracy for our users, we enforce a strict development and testing workflow. Please read and follow these guidelines before submitting any changes.
 
 ---
 
@@ -29,7 +29,7 @@ Thank you for your interest in contributing to DeepScan! To maintain the highest
   ```
 
 ### 3. Maintain 100% Benchmark Accuracy (Recall & Precision)
-DeepScan is built with a zero-false-positive design philosophy for realistic code. We verify this using an automated evaluation monorepo under `examples/`.
+SastOps is built with a low-false-positive design philosophy for realistic code. We verify this using an automated evaluation monorepo under `examples/`.
 - **The Rule**: Any changes made to scanning rules, analyzers, or core engines must not break the benchmark target.
 - **Validation**: You must run the evaluation script to ensure we maintain **100% Recall** (catching all expected ground-truth bugs) and **100% Precision** (triggering zero false alarms on safe code):
   ```bash

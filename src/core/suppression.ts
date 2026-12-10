@@ -10,19 +10,20 @@ export interface SuppressionDirective {
 }
 
 /**
- * Regular expressions matching DeepScan suppression comments
+ * Regular expressions matching SastOps suppression comments (and legacy DeepScan comments).
  * Supports:
- * - // deepscan-disable-next-line [rule1, rule2]
- * - // deepscan-ignore-next-line [rule1, rule2]
- * - // deepscan-disable-line [rule1, rule2]
- * - // deepscan-ignore-line [rule1, rule2]
- * - // deepscan-disable [rule1, rule2]
- * - // deepscan-enable [rule1, rule2]
- * - # deepscan-... (Python/Ruby/Shell/YAML)
- * - /* deepscan-... * / (JS/TS/C/Java/CSS)
- * - -- deepscan-... (SQL/Lua/Haskell)
+ * - // sastops-disable-next-line [rule1, rule2]
+ * - // sastops-ignore-next-line [rule1, rule2]
+ * - // sastops-disable-line [rule1, rule2]
+ * - // sastops-ignore-line [rule1, rule2]
+ * - // sastops-disable [rule1, rule2]
+ * - // sastops-enable [rule1, rule2]
+ * - # sastops-... (Python/Ruby/Shell/YAML)
+ * - /* sastops-... * / (JS/TS/C/Java/CSS)
+ * - -- sastops-... (SQL/Lua/Haskell)
+ * - Legacy `deepscan-*` directives are also recognized for backward compatibility.
  */
-const SUPPRESSION_REGEX = /(?:\/\/|#|--|\/\*)\s*deepscan-(disable-next-line|ignore-next-line|disable-line|ignore-line|disable|enable)(?:[:\s]+([a-zA-Z0-9_\-\s,\/*]+))?/i;
+const SUPPRESSION_REGEX = /(?:\/\/|#|--|\/\*)\s*(?:sastops|deepscan)-(disable-next-line|ignore-next-line|disable-line|ignore-line|disable|enable)(?:[:\s]+([a-zA-Z0-9_\-\s,\/*]+))?/i;
 
 /**
  * Parse suppression comments from source code content

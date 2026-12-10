@@ -33,7 +33,7 @@ describe('Inline Suppression Parser & Filter', () => {
   it('should parse disable-next-line comment for a specific rule', () => {
     const code = `
 const a = 1;
-// deepscan-disable-next-line SEC-SQL-01
+// sastops-disable-next-line SEC-SQL-01
 const query = "SELECT * FROM users WHERE id = " + id;
     `.trim();
 
@@ -54,7 +54,7 @@ const query = "SELECT * FROM users WHERE id = " + id;
 
   it('should parse current line suppression', () => {
     const code = `
-const secret = "AKIA1234567890123456"; // deepscan-disable-line
+const secret = "AKIA1234567890123456"; // sastops-disable-line
     `.trim();
 
     const directives = parseSuppressions(code);
@@ -68,7 +68,7 @@ const secret = "AKIA1234567890123456"; // deepscan-disable-line
 
   it('should support python style # comments and multi-rule suppression', () => {
     const code = `
-# deepscan-disable-next-line SEC-SQL-01, SEC-CMD-01
+# sastops-disable-next-line SEC-SQL-01, SEC-CMD-01
 os.system(cmd)
     `.trim();
 
@@ -83,10 +83,10 @@ os.system(cmd)
 
   it('should support block disable and enable directives', () => {
     const code = `
-/* deepscan-disable SEC-CRYPTO-MD5 */
+/* sastops-disable SEC-CRYPTO-MD5 */
 const hash1 = md5(data);
 const hash2 = md5(data2);
-/* deepscan-enable SEC-CRYPTO-MD5 */
+/* sastops-enable SEC-CRYPTO-MD5 */
 const hash3 = md5(data3);
     `.trim();
 
@@ -104,7 +104,7 @@ const hash3 = md5(data3);
 
   it('should filter an array of findings accurately', () => {
     const code = `
-// deepscan-disable-next-line
+// sastops-disable-next-line
 const bad1 = eval(userInput);
 const bad2 = eval(userInput2);
     `.trim();
@@ -117,5 +117,18 @@ const bad2 = eval(userInput2);
     const result = filterSuppressedFindings(findings, code);
     expect(result.length).toBe(1);
     expect(result[0].location.startLine).toBe(3);
+  });
+
+  it('should remain backward-compatible with legacy deepscan-* suppression comments', () => {
+    const code = `
+// deepscan-disable-next-line SEC-SQL-01
+const q = "SELECT * FROM users WHERE id=" + id;
+const s = "AKIA1234567890123456"; // deepscan-ignore-line
+    `.trim();
+
+    const directives = parseSuppressions(code);
+    expect(directives.length).toBe(2);
+    expect(isFindingSuppressed(createMockFinding(2, 'SEC-SQL-01'), directives)).toBe(true);
+    expect(isFindingSuppressed(createMockFinding(3, 'SEC-SECRET-AWS'), directives)).toBe(true);
   });
 });

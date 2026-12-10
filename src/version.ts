@@ -19,7 +19,10 @@ function readPackageVersion(): string {
   } catch {
     // Ignore read error and fall back to default
   }
-  return '1.4.0';
+  return '2.0.0';
 }
 
-export const DEEPSCAN_VERSION = readPackageVersion();
+export const SASTOPS_VERSION = readPackageVersion();
+
+/** @deprecated Use SASTOPS_VERSION */
+export const DEEPSCAN_VERSION = SASTOPS_VERSION;

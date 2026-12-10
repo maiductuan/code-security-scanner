@@ -62,8 +62,8 @@ describe('Config Loader', () => {
     expect(config.scanners.quality.enabled).toBe(false);
   });
 
-  it('should load config from yml file', async () => {
-    const configFilePath = resolve(testDir, '.deepscan.yml');
+  it('should load config from .sastops.yml file', async () => {
+    const configFilePath = resolve(testDir, '.sastops.yml');
     writeFileSync(configFilePath, `
 version: "1.0"
 scanners:
@@ -73,12 +73,36 @@ scanners:
     enabled: false
 `, 'utf-8');
 
-    const config = await loadConfig({ 
+    const config = await loadConfig({
       targetPath: testDir,
       configPath: configFilePath
     });
     expect(config.scanners.security.enabled).toBe(false);
     expect(config.scanners.quality.enabled).toBe(false);
+  });
+
+  it('should auto-discover legacy .deepscan.yml and prefer .sastops.yml when both exist', async () => {
+    const legacyPath = resolve(testDir, '.deepscan.yml');
+    writeFileSync(legacyPath, `
+version: "1.0"
+scanners:
+  security:
+    enabled: false
+`, 'utf-8');
+
+    const legacyConfig = await loadConfig({ targetPath: testDir });
+    expect(legacyConfig.scanners.security.enabled).toBe(false);
+
+    const primaryPath = resolve(testDir, '.sastops.yml');
+    writeFileSync(primaryPath, `
+version: "1.0"
+scanners:
+  security:
+    enabled: true
+`, 'utf-8');
+
+    const primaryConfig = await loadConfig({ targetPath: testDir });
+    expect(primaryConfig.scanners.security.enabled).toBe(true);
   });
 
   it('should substitute environment variables', async () => {

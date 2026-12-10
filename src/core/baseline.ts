@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Finding, ScanResult, ScanSummary, Severity } from '../types/finding.js';
-import { DEEPSCAN_VERSION } from '../version.js';
+import { SASTOPS_VERSION } from '../version.js';
 
 export interface BaselineFile {
   version: string;
@@ -11,8 +11,8 @@ export interface BaselineFile {
 }
 
 /**
- * Load finding fingerprints from either a DeepScan baseline JSON file
- * or a prior full DeepScan JSON scan report.
+ * Load finding fingerprints from either a SastOps baseline JSON file
+ * or a prior full SastOps JSON scan report.
  */
 export function loadBaseline(filePath: string): Set<string> {
   if (!existsSync(filePath)) {
@@ -50,7 +50,7 @@ export function saveBaseline(filePath: string, findings: Finding[]): void {
   ).sort();
 
   const payload: BaselineFile = {
-    version: DEEPSCAN_VERSION,
+    version: SASTOPS_VERSION,
     generatedAt: new Date().toISOString(),
     count: fingerprints.length,
     fingerprints,

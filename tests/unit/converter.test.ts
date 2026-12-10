@@ -6,7 +6,7 @@ import { RuleFileSchema } from '../../src/config/schema.js';
 describe('Semgrep Rule Converter', () => {
   const samplePath = resolve(process.cwd(), 'tests/fixtures/semgrep-sample.yml');
 
-  it('should successfully convert Semgrep rules to DeepScan format', () => {
+  it('should successfully convert Semgrep rules to SastOps format', () => {
     const result = convertSemgrepRules(samplePath);
 
     expect(result).toBeDefined();
